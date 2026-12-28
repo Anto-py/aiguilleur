@@ -3,11 +3,14 @@
 
 const TIERS = ['simple', 'moyenne', 'difficile'];
 
-const ROUTES = {
-  simple: [['ollama', 'small'], ['antigravity'], ['claude']],
-  moyenne: [['antigravity'], ['ollama', 'large'], ['claude']],
-  difficile: [['claude'], ['antigravity'], ['ollama', 'large']],
+// Ordre d'essai par défaut. Les réglages de l'extension peuvent le remplacer.
+const ORDER = {
+  simple: ['ollama', 'antigravity', 'codex', 'claude'],
+  moyenne: ['antigravity', 'codex', 'ollama', 'claude'],
+  difficile: ['claude', 'codex', 'antigravity'],
 };
+// Codex figure déjà dans les réglages, mais rien ne sait encore l'appeler (étape 4 du plan).
+const USABLE = ['ollama', 'antigravity', 'claude'];
 
 const HARD = [
   [/architect|conception (d|g)|system design/, 'architecture'],
@@ -47,9 +50,17 @@ function classify(text, opts = {}) {
   return { tier: TIERS[level], reasons };
 }
 
+// Les IA que les réglages autorisent pour ce niveau, dans l'ordre voulu.
+function candidates(tier, { order, enabled = {} } = {}) {
+  const list = Array.isArray(order?.[tier]) ? order[tier] : ORDER[tier];
+  return [...new Set(list)].filter((p) => USABLE.includes(p) && enabled[p] !== false);
+}
+
 // status : { [service]: { blocked: bool, remaining: 0..1 | undefined } }
-function plan(tier, status = {}, reserve = 0.1) {
-  const all = ROUTES[tier].map(([provider, size]) => ({ provider, size }));
+// prefs : { order: { [niveau]: [service] }, enabled: { [service]: bool } }
+function plan(tier, status = {}, reserve = 0.1, prefs) {
+  const size = tier === 'simple' ? 'small' : 'large';
+  const all = candidates(tier, prefs).map((provider) => ({ provider, size: provider === 'ollama' ? size : undefined }));
   const st = (r) => status[r.provider] || {};
   const open = all.filter((r) => !st(r).blocked);
   const low = (r) => st(r).remaining !== undefined && st(r).remaining < reserve;
@@ -63,4 +74,4 @@ function plan(tier, status = {}, reserve = 0.1) {
 
 function stronger(tier) { return TIERS[Math.min(TIERS.indexOf(tier) + 1, 2)]; }
 
-module.exports = { classify, plan, stronger, ROUTES, TIERS };
+module.exports = { classify, plan, candidates, stronger, ORDER, USABLE, TIERS };

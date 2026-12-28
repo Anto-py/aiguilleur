@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { classify, plan, stronger } = require('../src/router');
+const { classify, plan, candidates, stronger } = require('../src/router');
 
 const providers = (p) => p.steps.map((s) => s.provider);
 
@@ -28,22 +28,39 @@ test('une courte relance garde le niveau précédent, sauf si elle est courante'
   assert.equal(classify('merci', { previousTier: 'difficile' }).tier, 'simple');
 });
 
-test("l'ordre des services suit le niveau", () => {
+test("l'ordre par défaut suit le niveau, sans Codex tant qu'il n'est pas branché", () => {
   assert.deepEqual(providers(plan('simple')), ['ollama', 'antigravity', 'claude']);
   assert.deepEqual(providers(plan('moyenne')), ['antigravity', 'ollama', 'claude']);
-  assert.deepEqual(providers(plan('difficile')), ['claude', 'antigravity', 'ollama']);
+  assert.deepEqual(providers(plan('difficile')), ['claude', 'antigravity']);
 });
 
 test("un service bloqué n'est pas essayé, et c'est signalé", () => {
   const p = plan('difficile', { claude: { blocked: true } });
-  assert.deepEqual(providers(p), ['antigravity', 'ollama']);
+  assert.deepEqual(providers(p), ['antigravity']);
   assert.deepEqual(p.notes, ['claude : limite atteinte']);
 });
 
 test('un quota presque épuisé passe en dernier', () => {
   const p = plan('difficile', { claude: { remaining: 0.05 } }, 0.1);
-  assert.deepEqual(providers(p), ['antigravity', 'ollama', 'claude']);
+  assert.deepEqual(providers(p), ['antigravity', 'claude']);
   assert.deepEqual(p.notes, ['claude : quota presque épuisé']);
+});
+
+test("l'ordre choisi dans les réglages est suivi", () => {
+  const order = { difficile: ['ollama', 'claude'] };
+  assert.deepEqual(providers(plan('difficile', {}, 0.1, { order })), ['ollama', 'claude']);
+  assert.equal(plan('difficile', {}, 0.1, { order }).steps[0].size, 'large');
+});
+
+test('une IA désactivée disparaît de tous les niveaux, même placée en tête', () => {
+  for (const tier of ['simple', 'moyenne', 'difficile']) {
+    assert.ok(!providers(plan(tier, {}, 0.1, { enabled: { claude: false } })).includes('claude'));
+  }
+});
+
+test('les doublons et les noms inconnus sont ignorés ; une liste vide ne donne rien', () => {
+  assert.deepEqual(candidates('simple', { order: { simple: ['claude', 'claude', 'inconnu', 'codex'] } }), ['claude']);
+  assert.deepEqual(candidates('simple', { order: { simple: [] } }), []);
 });
 
 test('tous les services bloqués : aucun essai', () => {

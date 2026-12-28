@@ -1,7 +1,7 @@
 'use strict';
-const { classify, plan, stronger } = require('./router');
+const { classify, plan, candidates, stronger, USABLE } = require('./router');
 
-const NAMES = { claude: 'Claude Code', antigravity: 'Antigravity', ollama: 'Ollama Cloud' };
+const NAMES = { claude: 'Claude Code', antigravity: 'Antigravity', ollama: 'Ollama Cloud', codex: 'Codex' };
 
 // Garde les messages récents pour ne pas gonfler chaque appel.
 function trim(messages, max = 60000) {
@@ -16,25 +16,31 @@ function trim(messages, max = 60000) {
 }
 
 // ask(step, onText) appelle le service ; emit(event) informe l'interface.
-async function answer({ messages, text, attachedChars, previousTier, forced, minTier, status, reserve, ask, decide, onLimit, emit }) {
+async function answer({ messages, text, attachedChars, previousTier, forced, minTier, status, reserve, order, enabled, ask, decide, onLimit, emit }) {
   let { tier, reasons } = classify(text, { attachedChars, previousTier });
   if (decide && !forced && !minTier) {
     emit({ type: 'deciding' });
     try { ({ tier, reasons } = await decide()); } catch (e) { reasons = [...reasons, `règles locales, modèle de décision indisponible : ${e.name === 'TimeoutError' ? 'trop lent' : e.message}`]; }
   }
   if (minTier) { tier = stronger(minTier); reasons = ['relance demandée']; }
+  const prefs = { order, enabled };
   let steps, notes = [];
+  if (forced && (!USABLE.includes(forced) || enabled?.[forced] === false)) throw new Error(`${NAMES[forced] || forced} n'est pas activé.`);
   if (forced) { steps = [{ provider: forced, size: tier === 'simple' ? 'small' : 'large' }]; reasons = ['choix manuel']; }
-  else ({ steps, notes } = plan(tier, status, reserve));
-  if (!steps.length) throw new Error('Les trois services ont atteint leur limite. Choisis-en un à la main pour réessayer quand même.');
+  else ({ steps, notes } = plan(tier, status, reserve, prefs));
+  const preferred = candidates(tier, prefs)[0];
+  if (!steps.length) throw new Error(preferred
+    ? 'Toutes les IA prévues pour cette tâche ont atteint leur limite. Choisis-en une à la main pour réessayer quand même.'
+    : `Aucune IA activée pour une tâche ${tier}. Vérifie l'ordre et les interrupteurs dans les réglages de l'Aiguilleur.`);
 
   const failures = [];
   for (const step of steps) {
-    emit({ type: 'start', provider: step.provider, name: NAMES[step.provider], tier, reasons, notes: [...notes, ...failures],
-      degraded: tier === 'difficile' && step.provider !== 'claude' && !forced });
+    // Signalé seulement si une tâche difficile n'est pas traitée par l'IA que tu as placée en tête.
+    const fallback = !forced && tier === 'difficile' && step.provider !== preferred;
+    emit({ type: 'start', provider: step.provider, name: NAMES[step.provider], tier, reasons, notes: [...notes, ...failures], fallback });
     try {
       const r = await ask(step, trim(messages), (t) => emit({ type: 'text', text: t }));
-      return { ...r, provider: step.provider, tier, reasons, notes: [...notes, ...failures] };
+      return { ...r, provider: step.provider, tier, reasons, notes: [...notes, ...failures], fallback };
     } catch (e) {
       if (e.kind === 'cancel') throw e;
       if (e.kind === 'limit') onLimit(step.provider, e.resetsAt);

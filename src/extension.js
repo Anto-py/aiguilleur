@@ -5,6 +5,7 @@ const path = require('path');
 const P = require('./providers');
 const { Quota } = require('./quota');
 const { answer } = require('./engine');
+const { USABLE, TIERS } = require('./router');
 
 const KEY = 'aiguilleur.ollamaKey';
 const cfg = () => {
@@ -16,6 +17,8 @@ const cfg = () => {
     budget: c.get('ollama.monthlyBudgetUsd'), resetDay: c.get('ollama.resetDay'), prices: c.get('ollama.prices') || {},
     decisionMode: c.get('decision.mode'), decisionModel: c.get('decision.model'),
     reserve: c.get('reservePercent') / 100, timeoutMs: c.get('timeoutSeconds') * 1000,
+    enabled: Object.fromEntries(USABLE.map((p) => [p, c.get(`${p}.enabled`) !== false])),
+    order: Object.fromEntries(TIERS.map((t) => [t, c.get(`order.${t}`)])),
   };
 };
 
@@ -89,7 +92,8 @@ class Chat {
     try {
       await this.prepare();
       const status = this.quota.status(c);
-      const decide = c.decisionMode === 'modele' && !status.ollama.blocked ? async () => {
+      // Le modèle de décision tourne sur Ollama : désactiver Ollama le coupe aussi.
+      const decide = c.decisionMode === 'modele' && c.enabled.ollama && !status.ollama.blocked ? async () => {
         const d = await P.decideTier({ text: user.text, attached: user.file, previousQuestion: prevUser?.text, previousTier: prev?.tier,
           model: c.decisionModel, key: await this.ctx.secrets.get(KEY), signal: abort.signal });
         this.quota.addOllama(c.decisionModel, d.usage, c.resetDay);
@@ -97,12 +101,12 @@ class Chat {
       } : undefined;
       const r = await answer({ decide,
         messages, text: user.text, attachedChars: user.file?.code.length || 0, previousTier: prev?.tier,
-        forced: forced || undefined, minTier, status, reserve: c.reserve,
+        forced: forced || undefined, minTier, status, reserve: c.reserve, order: c.order, enabled: c.enabled,
         emit: (e) => this.post(e),
         onLimit: (p, at) => this.quota.block(p, at ? at * 1000 : undefined),
         ask: (step, msgs, onText) => this.call(step, msgs, onText, c, abort.signal),
       });
-      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: r.notes };
+      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: r.notes, fallback: r.fallback };
       this.items.push(item);
       this.post({ type: 'done', item });
     } catch (e) {
@@ -139,10 +143,15 @@ class Chat {
 
   async refresh() {
     const c = cfg();
-    try { await this.prepare(); this.quota.fromAntigravity(await P.antigravityUsage(c.agyPath, this.cwd), c.agyModel); } catch { /* agy absent ou trop ancien */ }
+    if (c.enabled.antigravity) {
+      try { await this.prepare(); this.quota.fromAntigravity(await P.antigravityUsage(c.agyPath, this.cwd), c.agyModel); } catch { /* agy absent ou trop ancien */ }
+    }
     this.sendQuota();
   }
-  sendQuota() { this.post({ type: 'quota', status: this.quota.status(cfg()) }); }
+  sendQuota() {
+    const c = cfg();
+    this.post({ type: 'quota', status: this.quota.status(c), services: USABLE.filter((p) => c.enabled[p]) });
+  }
   newChat() { this.abort?.abort(); this.items = []; this.ctx.workspaceState.update('chat', []); this.post({ type: 'load', items: [] }); }
 }
 
@@ -151,6 +160,7 @@ async function activate(ctx) {
   const reg = (id, fn) => ctx.subscriptions.push(vscode.commands.registerCommand(id, fn));
   ctx.subscriptions.push(vscode.window.registerWebviewViewProvider('aiguilleur.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
   ctx.subscriptions.push({ dispose: () => chat.abort?.abort() });
+  ctx.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('aiguilleur')) chat.refresh(); }));
   reg('aiguilleur.newChat', () => chat.newChat());
   reg('aiguilleur.refresh', () => chat.refresh());
   reg('aiguilleur.setKey', async () => {

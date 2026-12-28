@@ -47,7 +47,7 @@ function markdown(src) {
   return root;
 }
 
-const NAMES = { claude: 'Claude Code', antigravity: 'Antigravity', ollama: 'Ollama Cloud' };
+const NAMES = { claude: 'Claude Code', antigravity: 'Antigravity', ollama: 'Ollama Cloud', codex: 'Codex' };
 const TIER = { simple: 'tâche simple', moyenne: 'tâche moyenne', difficile: 'tâche difficile' };
 
 function head(box, it) {
@@ -55,7 +55,7 @@ function head(box, it) {
   meta.append(el('strong', '', NAMES[it.provider]), `${it.model ? ' · ' + it.model : ''} · ${TIER[it.tier]} (${it.reasons.join(', ')})`);
   box.append(meta);
   const notes = [...(it.notes || [])];
-  if (it.tier === 'difficile' && it.provider !== 'claude' && !it.reasons.includes('choix manuel')) notes.push('Tâche difficile traitée par un service de repli : relis avec attention.');
+  if (it.fallback) notes.push('Tâche difficile traitée par un service de repli : relis avec attention.');
   if (notes.length) box.append(el('div', 'note', notes.join('\n')));
 }
 function add(it) {
@@ -79,9 +79,15 @@ function setFile(f) {
   if (f) { c.append('Joint : ' + f.name); const x = el('button', 'ghost', 'Retirer'); x.type = 'button'; x.onclick = () => setFile(); c.append(x); }
 }
 const when = (t) => new Date(t).toLocaleString('fr', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-function quota(st) {
+// Le menu ne propose que les IA activées dans les réglages.
+function choices(services) {
+  const who = $('who'), current = who.value;
+  who.replaceChildren(...['', ...services].map((p) => { const o = el('option', '', p ? NAMES[p] : 'Auto'); o.value = p; return o; }));
+  who.value = services.includes(current) ? current : '';
+}
+function quota(st, services) {
   const q = $('quota'); q.textContent = '';
-  for (const p of ['ollama', 'antigravity', 'claude']) {
+  for (const p of services) {
     const s = st[p], pct = s.remaining === undefined ? null : Math.round(s.remaining * 100);
     const d = el('div', s.blocked ? 'off' : pct !== null && pct < 20 ? 'low' : ''), m = el('div', 'meter'), i = el('i');
     i.style.width = (pct ?? 0) + '%'; m.append(i);
@@ -122,6 +128,6 @@ addEventListener('message', ({ data: m }) => {
   else if (m.type === 'done') { live?.box.remove(); live = null; const n = near(); add(m.item); retryButton(); if (n) bottom(); }
   else if (m.type === 'error') { live?.box.remove(); live = null; log.append(el('div', 'error', m.text)); if (m.restore && !input.value) { input.value = m.restore.text; setFile(m.restore.file); } bottom(); }
   else if (m.type === 'attached') { if (m.error) { log.append(el('div', 'error', m.error)); bottom(); } else setFile(m); }
-  else if (m.type === 'quota') quota(m.status);
+  else if (m.type === 'quota') { choices(m.services); quota(m.status, m.services); }
 });
 vs.postMessage({ type: 'ready' });

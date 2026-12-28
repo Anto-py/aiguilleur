@@ -44,7 +44,8 @@ test('arrêt demandé : aucun autre service n’est appelé', async () => {
 });
 
 test('tous en panne : l’erreur cite chacun', async () => {
-  const r = await run({}, { claude: 'error', antigravity: 'error', ollama: 'error' });
+  const order = { difficile: ['claude', 'antigravity', 'ollama'] };
+  const r = await run({ order }, { claude: 'error', antigravity: 'error', ollama: 'error' });
   assert.equal(r.providers.length, 3);
   for (const name of ['Claude Code', 'Antigravity', 'Ollama Cloud']) assert.match(r.error.message, new RegExp(name));
 });
@@ -83,4 +84,28 @@ test('l’historique trop long perd ses plus vieux messages et ne commence pas p
   const kept = trim([msg('user', 50), msg('assistant', 50), msg('user', 10)], 70);
   assert.deepEqual(kept, [msg('user', 10)]);
   assert.equal(trim([msg('user', 500)], 70).length, 1);
+});
+
+test('une IA désactivée n’est pas appelée, même après un échec', async () => {
+  const order = { difficile: ['claude', 'ollama', 'antigravity'] };
+  const r = await run({ order, enabled: { ollama: false } }, { claude: 'error' });
+  assert.deepEqual(r.providers, ['claude', 'antigravity']);
+});
+
+test('choisir à la main une IA désactivée ou pas encore branchée est refusé', async () => {
+  for (const options of [{ forced: 'claude', enabled: { claude: false } }, { forced: 'codex' }]) {
+    const r = await run(options);
+    assert.deepEqual(r.providers, []);
+    assert.match(r.error.message, /pas activé/);
+  }
+});
+
+test('aucune IA activée pour ce niveau : un message le dit', async () => {
+  const r = await run({ enabled: { claude: false, antigravity: false } });
+  assert.match(r.error.message, /Aucune IA activée/);
+});
+
+test('« service de repli » ne signale que l’écart avec ton premier choix', async () => {
+  assert.equal((await run({ order: { difficile: ['ollama'] } })).result.fallback, false);
+  assert.equal((await run({}, { claude: 'error' })).result.fallback, true);
 });
