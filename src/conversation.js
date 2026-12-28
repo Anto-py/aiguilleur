@@ -1,0 +1,430 @@
+'use strict';
+// Une conversation : ses messages, sa réponse en cours, sa file, ses pièces et ses demandes d'accord.
+// Plusieurs peuvent travailler en même temps ; le panneau (extension.js) n'en montre qu'une.
+const vscode = require('vscode');
+const fs = require('fs');
+const path = require('path');
+const F = require('./pieces');
+const P = require('./providers');
+const A = require('./agent');
+const SDK = require('./sdk');
+const D = require('./delegation');
+const { editedPaths, insideProject } = require('./policy');
+const { answer, NAMES } = require('./engine');
+const { excluded, isReply } = require('./router');
+const { titleOf } = require('./history');
+const { KEY, cfg, folder, projectRoot } = require('./config');
+
+const RESUME = 'Continuer la tâche interrompue.';
+const STATES = { running: 'en cours', waiting: 'attend un accord', done: 'terminé', failed: 'échec', stopped: 'arrêté', launched: 'lancé' };
+// Ce que reçoit l'IA qui reprend. Les fichiers et actions de la précédente figurent dans l'historique.
+const handoff = (name) => `Un autre agent (${name}) a été interrompu avant d'avoir fini la demande ci-dessus. Termine-la à sa place.
+Avant d'agir, lis les fichiers concernés pour vérifier leur état réel : ne refais pas ce qui est fait et n'annule rien.
+Une action au résultat inconnu a pu aboutir : vérifie avant de la relancer. Une action refusée reste refusée.`;
+
+// Ce que l'interface montre avant que tu répondes.
+function describe(call, root) {
+  const raw = call.rawInput || {};
+  const files = editedPaths(call).map((p) => ({ path: path.resolve(root, p), outside: !insideProject(root, p) }));
+  const preview = (call.content || []).filter((c) => c.type === 'diff').map((c) => c.newText || '').join('\n…\n');
+  const command = call.kind === 'execute' ? raw.command : undefined;
+  const other = !command && !files.length ? JSON.stringify(raw, null, 2) : undefined;
+  return { kind: call.kind, title: call.title, command, files, other,
+    preview: preview.length > 4000 ? `${preview.slice(0, 4000)}\n… ${preview.length - 4000} caractères de plus, non affichés` : preview };
+}
+
+// Selon l'IA, un fichier est nommé par son chemin réel ou par un lien : on compare le chemin réel.
+function realPath(file) {
+  try { return fs.realpathSync(file); } catch { return file; } // supprimé ou déplacé
+}
+
+class Conversation {
+  // host : le panneau, qui tient ce qui est commun (quotas, places, historique, affichage).
+  constructor(host, id, items) {
+    this.host = host;
+    this.id = id;
+    this.items = items;
+    this.asks = new Map();
+    this.pending = []; // pièces jointes à la prochaine question
+    this.queue = []; // questions envoyées pendant une réponse
+    this.queueId = 0;
+    this.subId = 0;
+    this.missed = []; // messages d'erreur et textes rendus pendant qu'elle était cachée
+    this.touched = new Set(); // fichiers modifiés par la réponse en cours
+    this.warnings = new Map(); // fichiers modifiés aussi par une autre conversation
+  }
+  get busy() { return !!this.abort; }
+  // Une IA y travaille : une question qui attend sa place n'en est pas encore là.
+  get working() { return this.slot !== undefined; }
+  get title() {
+    const lost = this.missed.find((m) => m.restore || m.type === 'restore');
+    return titleOf(this.items.length || !lost ? this.items : [{ role: 'user', text: lost.restore?.text || lost.text }]);
+  }
+  // Rien à perdre en la quittant : ni message, ni réponse en cours.
+  get blank() { return !this.items.length && !this.busy && !this.missed.length; }
+  // À garder en mémoire : le disque ne contient que les messages.
+  get held() { return this.busy || this.pending.length > 0 || this.missed.length > 0; }
+
+  // Affichée, la conversation écrit dans le panneau ; cachée, elle garde de quoi se redessiner.
+  post(m) {
+    if (this.live) this.track(m);
+    if (this.host.current === this) return this.host.post(m);
+    if (m.type === 'error' || m.type === 'restore') this.missed.push(m.restore ? { ...m, restore: { ...m.restore, force: true } } : m);
+  }
+  track(m) {
+    const live = this.live;
+    if (['slot', 'deciding', 'start'].includes(m.type)) Object.assign(live, { stage: m, text: '', tools: new Map(), notes: [] });
+    else if (m.type === 'text') live.text += m.text;
+    else if (m.type === 'tool') live.tools.set(m.id, m);
+    else if (m.type === 'agent-note') live.notes.push(m);
+    else if (m.type === 'context') live.context = m;
+  }
+  // Redessine tout : les messages, puis la réponse là où elle en est.
+  show({ carry } = {}) {
+    const send = (m) => this.host.post(m), live = this.live;
+    send({ type: 'load', id: this.id, items: this.items, busy: this.busy, since: live?.since, carry });
+    // Avant la réponse en cours : un message d'erreur efface celle qui est affichée.
+    for (const m of this.missed.splice(0)) send(m);
+    if (live?.stage) {
+      send(live.stage);
+      if (live.text) send({ type: 'text', text: live.text });
+      for (const m of [...live.tools.values(), ...live.notes]) send(m);
+    }
+    for (const sub of this.turn?.subs || []) send({ type: 'sub', sub });
+    for (const { payload } of this.asks.values()) send(payload);
+    if (live?.context) send(live.context);
+    this.postPending(); this.postQueue();
+  }
+
+  save() {
+    try {
+      this.host.history.save(this.id, this.items);
+      return true;
+    } catch (e) {
+      this.post({ type: 'error', text: `Conversation non enregistrée : ${e.message}` });
+      return false;
+    }
+  }
+  postPending() { this.post({ type: 'pending', files: this.pending.map(({ id, name, kind }) => ({ id, name, kind })) }); }
+  addPiece(make) {
+    try {
+      if (this.pending.length >= F.LIMITS.count) throw new Error(`Pas plus de ${F.LIMITS.count} pièces par question.`);
+      this.pending.push(make());
+    } catch (e) { this.post({ type: 'error', text: e.code === 'ENOENT' ? 'Fichier introuvable.' : e.message }); }
+    this.postPending();
+  }
+  addSources(sources) { for (const s of sources) this.addPiece(() => F.makePiece(s, { dir: this.host.pieces, root: folder() })); }
+  detach(id) {
+    F.discard(this.pending.filter((p) => p.id === id), this.host.pieces);
+    this.pending = this.pending.filter((p) => p.id !== id);
+    this.postPending();
+  }
+  async pick() {
+    const uris = await vscode.window.showOpenDialog({ canSelectMany: true, canSelectFiles: true, canSelectFolders: false, openLabel: 'Joindre' });
+    this.addSources((uris || []).filter((u) => u.scheme === 'file').map((u) => ({ path: u.fsPath })));
+  }
+  askUser(call, root, provider, sub) {
+    const id = ++this.host.askId, payload = { type: 'permission', id, provider, sub, ...describe(call, root) };
+    return new Promise((resolve) => { this.asks.set(id, { resolve, payload }); this.post(payload); this.host.attention(this); });
+  }
+  reply(id, ok) { const ask = this.asks.get(id); if (ask) { this.asks.delete(id); ask.resolve(ok === true); this.host.attention(this); } }
+  denyAll() { for (const id of [...this.asks.keys()]) this.reply(id, false); }
+  attach() {
+    const ed = vscode.window.activeTextEditor || vscode.window.visibleTextEditors[0];
+    const error = (text) => this.post({ type: 'error', text });
+    if (!ed) return error('Aucun fichier ouvert.');
+    const sel = !ed.selection.isEmpty;
+    const code = ed.document.getText(sel ? ed.selection : undefined);
+    if (code.length > F.LIMITS.textChars) return error('Trop long (50 000 caractères au plus). Sélectionne un extrait.');
+    this.addPiece(() => ({ id: F.newId(), kind: 'text', name: path.basename(ed.document.fileName) + (sel ? ' (sélection)' : ''), lang: ed.document.languageId, code }));
+  }
+
+  async ask({ text, forced }) {
+    if (!String(text).trim()) return;
+    const question = { text, forced, files: this.pending };
+    this.pending = [];
+    this.postPending();
+    // Une réponse est en cours : la question attend son tour, avec ses pièces et l'IA choisie.
+    if (this.abort) { this.queue.push({ id: ++this.queueId, ...question }); return this.postQueue(); }
+    await this.execute(this.enter(question));
+  }
+  // La question entre dans la conversation et s'affiche.
+  enter({ text, files, forced }) {
+    const item = { role: 'user', text, files };
+    this.items.push(item);
+    this.post({ type: 'user', item });
+    return { forced };
+  }
+  postQueue() { this.post({ type: 'queue', items: this.queue.map(({ id, text, files }) => ({ id, text, files: files.map((f) => f.name) })) }); }
+  // Rend des questions non envoyées : leurs pièces à la prochaine question, leur texte au champ de saisie.
+  giveBack(questions) {
+    this.pending = [...questions.flatMap((q) => q.files), ...this.pending];
+    this.postPending();
+    this.postQueue();
+  }
+  unqueue(id) {
+    const found = this.queue.find((q) => q.id === id);
+    if (!found) return;
+    this.queue = this.queue.filter((q) => q !== found);
+    this.giveBack([found]);
+    this.post({ type: 'restore', text: found.text });
+  }
+  async retry() {
+    const last = this.items[this.items.length - 1];
+    // Relancer après des modifications les ferait une seconde fois.
+    if (this.abort || last?.role !== 'assistant' || last.acted) return;
+    this.items.pop();
+    this.post({ type: 'load', items: this.items });
+    await this.execute({ minTier: last.tier });
+  }
+
+  async resume(forced) {
+    if (this.abort || !this.items[this.items.length - 1]?.interrupted) return;
+    this.items.push({ role: 'user', text: RESUME, handoff: true });
+    this.post({ type: 'load', items: this.items });
+    await this.execute({ forced });
+  }
+
+  async execute({ forced, minTier }) {
+    const abort = (this.abort = new AbortController());
+    this.live = { since: Date.now(), text: '', tools: new Map(), notes: [] };
+    this.touched.clear(); this.warnings.clear();
+    abort.signal.addEventListener('abort', () => this.denyAll(), { once: true });
+    this.post({ type: 'busy', busy: true });
+    const user = this.items[this.items.length - 1];
+    const prev = this.items.slice(0, -1).reverse().find((i) => i.role === 'assistant');
+    // La dernière vraie question : ni « oui », ni « Continuer ».
+    const prevUser = this.items.slice(0, -1).reverse().find((i) => i.role === 'user' && !i.handoff && !isReply(i.text));
+    const stopped = user.handoff ? this.items[this.items.length - 2] : undefined;
+    const messages = this.items.map((i, n) => {
+      const files = F.piecesOf(i);
+      const content = [i.handoff ? handoff(NAMES[this.items[n - 1].provider]) : i.text, ...files.map(F.describePiece),
+        ...(i.cancelled ? ['[Réponse à ce message arrêtée par l’utilisateur avant la fin.]'] : []),
+        ...(i.changed?.length ? [`[Fichiers modifiés par l'agent : ${i.changed.join(', ')}]`] : []),
+        ...(i.actions?.length ? [`[Actions de l'agent :\n${i.actions.join('\n')}]`] : []),
+        ...(i.subs?.length ? [`[Missions confiées à des sous-agents :\n${i.subs.map((s) => `${s.objectif.slice(0, 200)} : ${STATES[s.state]}`).join('\n')}]`] : [])].join('\n\n');
+      return { role: i.role, content, media: F.mediaOf(files) };
+    });
+    const texts = F.piecesOf(user).filter((f) => f.kind === 'text');
+    const chars = texts.reduce((n, f) => n + f.code.length, 0);
+    const attached = chars ? { lang: texts[0].lang, code: { length: chars } } : undefined;
+    try {
+      if (this.host.slots.full) this.post({ type: 'slot' });
+      this.slot = await this.host.slots.take(abort.signal);
+      // Lus après l'attente : les réglages et les quotas ont pu changer.
+      const c = cfg();
+      await this.host.prepare();
+      const status = this.host.quota.status(c);
+      const decide = stopped ? undefined : this.decider(c, status, abort.signal,
+        { text: user.text, attached, previousQuestion: prevUser?.text, previousTier: prev?.tier,
+          // Un message court s'appuie souvent sur ce qui précède ; un long se suffit.
+          previousAnswer: user.text.length < 200 ? prev?.text : undefined });
+      // Les sous-agents de cette question, et ce qu'ils ont modifié.
+      const turn = (this.turn = { subs: [], changed: new Set(), acted: false });
+      const asked = D.ASKED.test(user.text);
+      let tier;
+      if (F.piecesOf(user).some((f) => f.kind === 'other') && (!projectRoot() || !c.enabled.claude)) {
+        throw new Error('Ce type de fichier (ou un texte de plus de 50 000 caractères) demande l’agent : ouvre un dossier approuvé, avec Claude Code activé.');
+      }
+      const r = await answer({ decide,
+        messages, text: user.text, attachedChars: chars, previousTier: prev?.tier,
+        resume: stopped && { tier: stopped.tier, exclude: stopped.provider },
+        direct: asked && c.delegation && !!projectRoot(),
+        forced: forced || undefined, minTier, status, reserve: c.reserve, order: c.order, enabled: c.enabled,
+        emit: (e) => { if (e.type === 'start') tier = e.tier; this.post(e); },
+        onLimit: (p, at, fam) => this.host.quota.block(p, at ? at * 1000 : undefined, fam),
+        ask: (step, msgs, onText) => this.orchestrate(step, msgs, onText, c, abort.signal, { turn, give: tier === 'difficile' || asked }),
+      });
+      this.settle(turn);
+      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: [...(r.notes || []), ...this.warnings.values()], fallback: r.fallback, agent: r.agent, acted: r.acted, changed: r.changed, context: r.context, dropped: r.dropped, ...(turn.subs.length ? { subs: turn.subs } : {}) };
+      this.items.push(item);
+      this.post({ type: 'done', item });
+    } catch (e) {
+      this.settle(this.turn);
+      const halted = abort.signal.aborted; // « Arrêter », et non une panne
+      // Après une panne, la file ne part pas à l'aveugle : elle revient dans le champ de saisie.
+      const back = halted ? [] : this.queue.splice(0);
+      if (e.acted) {
+        // L'agent a déjà agi : la question reste, avec ce qui a changé.
+        const why = e.kind === 'cancel' ? 'arrêt demandé' : e.kind === 'limit' ? 'limite atteinte' : e.message;
+        if (e.kind === 'limit') this.host.quota.block(e.provider, e.resetsAt ? e.resetsAt * 1000 : undefined, e.family);
+        this.items.push({ role: 'assistant', text: `${e.text ? `${e.text}\n\n` : ''}**Interrompu :** ${why}. Vérifie ce qui a été fait avant de continuer.`,
+          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, notes: [...this.warnings.values()], changed: e.changed, actions: e.actions, ...(this.turn?.subs.length ? { subs: this.turn.subs } : {}) });
+        this.post({ type: 'load', items: this.items });
+        if (back.length) {
+          this.giveBack(back);
+          this.post({ type: 'restore', text: back.map((q) => q.text).join('\n\n') });
+          this.post({ type: 'error', text: 'Message en attente remis dans le champ de saisie, sans être envoyé.' });
+        }
+      } else if (halted && this.queue.length && !user.handoff) {
+        // La suite part aussitôt : la question arrêtée reste, pour qu'elle garde son contexte.
+        user.cancelled = true;
+        this.post({ type: 'load', items: this.items });
+      } else {
+        this.items.pop(); // la question revient dans le champ de saisie, ou le bouton « Continuer » reparaît
+        this.post({ type: 'load', items: this.items });
+        this.giveBack([{ files: F.piecesOf(user) }, ...back]);
+        const text = [user.handoff ? '' : user.text, ...back.map((q) => q.text)].filter(Boolean).join('\n\n');
+        // « force » : les messages de la file s'ajoutent au brouillon au lieu d'être perdus.
+        this.post({ type: 'error', text: e.kind === 'cancel' ? 'Arrêté.' : e.message, restore: text ? { text, force: back.length > 0 } : undefined });
+      }
+    } finally {
+      this.denyAll();
+      this.abort = undefined;
+      this.turn = undefined;
+      this.live = undefined;
+      this.touched.clear();
+      if (this.slot !== undefined) this.host.slots.give(this.slot);
+      this.slot = undefined;
+      this.post({ type: 'busy', busy: false });
+      this.save();
+      this.host.sendQuota();
+      this.host.refresh();
+    }
+    const next = this.queue.shift();
+    if (!next) return this.host.finished(this);
+    this.postQueue();
+    await this.execute(this.enter(next));
+  }
+
+  // La carte d'un sous-agent interne au programme qui répond.
+  internal(sub, provider) {
+    if (!this.turn) return;
+    let card = this.turn.subs.find((s) => s.id === sub.id);
+    if (!card) this.turn.subs.push((card = { interne: true, provider }));
+    Object.assign(card, sub);
+    this.post({ type: 'sub', sub: card });
+  }
+  // Une autre conversation en cours a modifié le même fichier. Vrai la première fois.
+  warn(file, other) {
+    const key = `${file}\0${other.id}`;
+    if (this.warnings.has(key)) return false;
+    const text = `⚠ « ${path.basename(file)} » a aussi été modifié par la conversation « ${other.title} », encore en cours : vérifie que rien n’a été écrasé.`;
+    this.warnings.set(key, text);
+    this.post({ type: 'agent-note', text });
+    return true;
+  }
+  // La réponse est finie : plus rien ne tourne.
+  settle(turn) { for (const s of turn?.subs || []) if (s.state === 'running' || s.state === 'waiting') Object.assign(s, { state: s.background ? 'launched' : 'stopped', action: undefined }); }
+
+  // Qui juge la difficulté, pour une question comme pour une mission.
+  decider(c, status, signal, question) {
+    // Le modèle de décision tourne sur Ollama : désactiver Ollama le coupe aussi.
+    if (c.decisionMode !== 'modele' || !c.enabled.ollama || status.ollama.blocked) return undefined;
+    return async () => {
+      const d = await P.decideTier({ ...question, model: c.decisionModel, key: await this.host.ctx.secrets.get(KEY), signal });
+      this.host.quota.addOllama(c.decisionModel, d.usage, c.resetDay);
+      return d;
+    };
+  }
+
+  // L'agent principal, avec l'outil « deleguer » s'il y a droit. Ollama ne dirige pas : ses petits modèles exécutent.
+  async orchestrate(step, messages, onText, c, signal, { turn, give }) {
+    if (!give || !c.delegation || !projectRoot() || step.provider === 'ollama') return this.call(step, messages, onText, c, signal);
+    let hold;
+    const delegation = await D.startDelegation({ node: A.command(), signal, handle: (mission, stop) => this.delegate(mission, c, stop, turn, hold) });
+    let r;
+    try {
+      r = await this.call(step, messages, onText, c, signal, { delegation, hold: (h) => { hold = h; } });
+    } catch (e) {
+      await delegation.close();
+      // Un sous-agent a modifié quelque chose : pas de relais automatique, qui le referait.
+      if (turn.acted) Object.assign(e, { acted: true, changed: [...new Set([...(e.changed || []), ...turn.changed])] });
+      throw e;
+    }
+    await delegation.close();
+    if (turn.acted) Object.assign(r, { acted: true, changed: [...new Set([...(r.changed || []), ...turn.changed])] });
+    return r;
+  }
+
+  // Une mission : mêmes niveaux, ordre, quotas et accords qu'une question, sans le droit de déléguer.
+  async delegate(mission, c, signal, turn, hold) {
+    const card = { id: ++this.subId, state: 'running', objectif: mission.objectif, fichiers: mission.fichiers, limites: mission.limites, attendu: mission.reponse_attendue };
+    const update = (patch) => { Object.assign(card, patch); this.post({ type: 'sub', sub: card }); };
+    const keep = ({ acted, changed }) => { turn.acted = turn.acted || !!acted; for (const f of changed || []) turn.changed.add(f); };
+    turn.subs.push(card);
+    update({});
+    hold?.pause();
+    try {
+      const status = this.host.quota.status(c);
+      const r = await answer({
+        decide: this.decider(c, status, signal, { text: mission.objectif }),
+        messages: [{ role: 'user', content: D.prompt(mission) }], text: mission.objectif,
+        status, reserve: c.reserve, order: c.order, enabled: c.enabled,
+        emit: (e) => { if (e.type === 'start') update({ provider: e.provider, model: e.model, tier: e.tier, action: undefined }); },
+        onLimit: (p, at, fam) => this.host.quota.block(p, at ? at * 1000 : undefined, fam),
+        ask: async (step, msgs, onText) => {
+          const done = await this.call(step, msgs, onText, c, signal, { sub: card, update });
+          // Une réponse vide ne sert à rien : l'IA suivante prend la mission.
+          if (done.empty && !done.acted) throw new Error('réponse vide');
+          return done;
+        },
+      });
+      keep(r);
+      // Arrêté sur un refus : la mission n'est pas faite.
+      update({ state: r.halted ? 'failed' : 'done', error: r.halted ? 'arrêté sur une action refusée' : undefined,
+        provider: r.provider, model: r.model, action: undefined, changed: r.changed, result: r.text.slice(0, 4000) });
+      const who = `${NAMES[r.provider]}${r.model ? ` (${r.model})` : ''}`;
+      return { isError: !!r.halted, text: `Sous-agent : ${who}.${r.halted ? ' Mission non terminée : une action a été refusée.' : ''}\n\n${r.text}\n\nFichiers modifiés, relevés par Aiguilleur : ${r.changed?.join(', ') || 'aucun'}.` };
+    } catch (e) {
+      keep(e);
+      const why = e.kind === 'cancel' ? 'arrêt demandé' : e.message;
+      update({ state: signal.aborted ? 'stopped' : 'failed', action: undefined, error: why, changed: e.changed });
+      return { isError: true, text: `Le sous-agent a échoué : ${why}.${e.changed?.length ? ` Il avait déjà modifié : ${e.changed.join(', ')}. Vérifie avant de refaire.` : ''}` };
+    } finally { hold?.resume(); }
+  }
+
+  async call(step, messages, onText, c, signal, { delegation, hold, sub, update } = {}) {
+    const base = { messages, onText, signal, cwd: this.host.cwd, timeoutMs: c.timeoutMs,
+      // Le menu du panneau l'emporte ; sur « auto », c'est le niveau écrit dans l'ordre des modèles.
+      effort: c.effort || step.effort };
+    let r;
+    // Dans un dossier approuvé, chaque IA agit ; sinon, elle ne fait que répondre.
+    const root = projectRoot();
+    // Les agents Claude et Ollama passent par le SDK d'Anthropic, téléchargé à la première demande.
+    if (root && (step.provider === 'claude' || step.provider === 'ollama')) await SDK.ensure(vscode, signal);
+    // Un sous-agent écrit dans sa carte, pas dans la réponse. Lui et chaque réponse simultanée ont leurs
+    // propres dossiers de réglages, réécrits à chaque lancement.
+    const home = (name) => path.join(this.host.store, `${name}${sub ? '-sous-agent' : ''}${this.slot ? `-${this.slot + 1}` : ''}`);
+    const agent = { root, level: c.level, delegation, hold,
+      onChange: (files) => this.host.touch(this, files.map((f) => realPath(path.resolve(root, f)))),
+      onSubagent: sub ? undefined : (s) => this.internal(s, step.provider),
+      onTool: sub ? (tool) => { if (!tool.hidden) update({ action: tool.title }); } : (tool) => this.post({ type: 'tool', ...tool }),
+      onNote: sub ? (note) => update({ note }) : (text) => this.post({ type: 'agent-note', text }),
+      onContext: sub ? () => {} : (context) => this.post({ type: 'context', context }),
+      onPermission: sub ? async (call) => {
+        update({ state: 'waiting' });
+        try { return await this.askUser(call, root, step.provider, sub.id); } finally { update({ state: 'running' }); }
+      } : (call) => this.askUser(call, root, step.provider) };
+    if (step.provider === 'claude') {
+      let overage = false;
+      const onQuota = (i) => {
+        this.host.quota.fromClaude(i);
+        if (i.isUsingOverage && !overage) { overage = true; vscode.window.showWarningMessage('Aiguilleur : Claude puise dans ton usage supplémentaire payant. Le mode Auto l’évite jusqu’à la remise à zéro.'); }
+      };
+      const claude = { ...base, cmd: c.claudePath, model: step.model || c.claudeModel, onQuota, media: F.loadMedia(messages.flatMap((m) => m.media || [])) };
+      // Les fichiers que l'agent doit ouvrir lui-même : leur copie est lisible sans demande.
+      const extraDirs = this.items.flatMap(F.piecesOf).filter((f) => f.kind === 'other' && f.path.startsWith(this.host.pieces + path.sep)).map((f) => path.dirname(f.path));
+      r = root ? await A.askClaudeAgent({ ...claude, ...agent, extraDirs }) : await P.askClaude(claude);
+      if (overage) return r;
+    } else if (step.provider === 'antigravity') {
+      const chosen = step.model || c.agyModel;
+      const agy = { ...base, cmd: c.agyPath, model: excluded('antigravity', chosen) ? '' : chosen };
+      r = root ? await A.askAntigravityAgent({ ...agy, ...agent, home: home('antigravity') }) : await P.askAntigravity(agy);
+    } else if (step.provider === 'codex') {
+      const codex = { ...base, cmd: c.codexPath, model: step.model, home: home('codex') };
+      r = await A.askCodexAgent(root ? { ...codex, ...agent }
+        : { ...codex, root: this.host.cwd, level: 'chat', system: P.SYSTEM, onPermission: async () => false });
+    } else {
+      const ollama = { ...base, model: step.model || (step.size === 'small' ? c.small : c.large), key: await this.host.ctx.secrets.get(KEY) };
+      r = root ? await A.askOllamaAgent({ ...ollama, ...agent, cmd: c.claudePath, configDir: home('ollama') }) : await P.askOllama(ollama);
+      if (r.usage) this.host.quota.addOllama(r.model, r.usage, c.resetDay);
+      // La taille annoncée par le programme de Claude ne vaut pas pour ces modèles.
+      if (r.context) r.context.size = await P.ollamaContextSize(r.model);
+    }
+    this.host.quota.unblock(step.provider, step.model);
+    return r;
+  }
+}
+
+module.exports = { Conversation };

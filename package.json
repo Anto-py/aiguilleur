@@ -2,7 +2,7 @@
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
   "description": "Agent qui répartit les demandes entre Claude Code, Antigravity, Codex et Ollama Cloud selon la difficulté et les quotas.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "publisher": "local",
   "author": "Antonin Bareau (https://antoninbareau.eu)",
   "repository": {
@@ -22,7 +22,7 @@
   ],
   "activationEvents": [],
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node --test --test-timeout=60000 test/*.test.js",
     "package": "npx --yes @vscode/vsce@4.1.1 package"
   },
   "contributes": {

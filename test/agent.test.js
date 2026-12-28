@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { askClaudeAgent, instructions, restrictions } = require('../src/agent');
+const { askClaudeAgent, instructions, restrictions, writtenBy } = require('../src/agent');
 
 // Les tests ne lisent pas les réglages réels de la machine.
 process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-config-'));
@@ -89,10 +89,22 @@ test('autorisée, c’est « une fois », jamais « toujours »', async () => {
 });
 
 test('Équilibré : la modification dans le projet passe sans demander', async () => {
-  const r = await run('écrit');
+  const seen = [];
+  const r = await run('écrit', { onChange: (files) => seen.push(...files) });
   assert.deepEqual(r.asked, []);
   assert.equal(r.outcome.optionId, 'allow_once');
   assert.deepEqual(r.result.changed, ['a.txt']);
+  assert.ok(seen.includes('a.txt'), 'signalé pendant la réponse, pour l’avertissement de fichier commun');
+});
+
+test('une commande : seuls les fichiers qu’elle nomme et qui viennent de changer sont relevés', () => {
+  const root = project(), at = (f) => path.join(root, f), since = Date.now() - 1000;
+  for (const f of ['neuf.md', 'ancien.md', 'autre.md']) fs.writeFileSync(at(f), 'x');
+  fs.utimesSync(at('ancien.md'), new Date(0), new Date(0));
+  assert.deepEqual(writtenBy(`/bin/zsh -lc "cat ancien.md >> neuf.md; ls absent.md ."`, root, since), [at('neuf.md')]);
+  // Forme relevée chez Codex : guillemets échappés autour du nom.
+  assert.deepEqual(writtenBy(String.raw`/bin/zsh -lc "python3 -c 'p=Path(\"neuf.md\"); p.write_text(1)'"`, root, since), [at('neuf.md')]);
+  assert.deepEqual(writtenBy(undefined, root, since), []);
 });
 
 test('Prudent, ou projet sans git : la modification est demandée', async () => {

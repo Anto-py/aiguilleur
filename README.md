@@ -168,7 +168,11 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 - Le bouton horloge, en haut du panneau, liste les conversations du dossier ouvert, la plus récente d'abord. Tape pour chercher dans les titres (la première question), Entrée pour reprendre.
 - Reprendre renvoie l'historique à l'IA avec ta prochaine question, même si ce n'est pas la même IA. L'agent ne sait pas ce qui a changé dans les fichiers depuis.
 - « Nouvelle conversation » garde l'ancienne. La corbeille de la liste supprime, après confirmation, la conversation et les copies de ses pièces jointes. Rien n'est effacé automatiquement.
-- Impossible de changer de conversation pendant une réponse.
+- **Plusieurs à la fois** : pendant une réponse, « + » ou la liste ouvre une autre conversation, et la réponse continue derrière. Dans la liste, celles où une IA travaille passent en tête avec « en cours », suivies des réponses non lues (« non lu »). Y revenir montre la réponse là où elle en est.
+- Trois réponses avancent en même temps au plus ; la suivante attend son tour. Plus de réponses à la fois, c'est aussi un quota consommé plus vite.
+- La pastille sur l'icône compte les conversations à regarder : accord attendu, ou réponse pas encore vue. Si une conversation cachée attend ton accord, une notification permet de l'ouvrir.
+- **Attention aux fichiers communs** : toutes les conversations travaillent dans le même dossier. Aiguilleur te prévient quand deux réponses en cours modifient le même fichier, mais après coup. Pour une commande du terminal, il ne voit que les fichiers nommés dans la commande, pas ceux qu'un script modifie de lui-même.
+- Pour supprimer une conversation où une réponse est en cours, arrête d'abord la réponse.
 
 ## Pièces jointes
 

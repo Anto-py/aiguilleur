@@ -7,8 +7,8 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const Module = require('module');
 
-const settings = {}, commands = {}, executed = [], panels = [];
-let provider;
+const settings = {}, commands = {}, executed = [], panels = [], warned = [], informed = [];
+let provider, press; // press : le bouton « cliqué » dans les notifications
 const vscode = {
   workspace: {
     getConfiguration: () => ({ get: (k) => settings[k], update: async (k, v) => { settings[k] = v; } }),
@@ -16,7 +16,8 @@ const vscode = {
     onDidChangeConfiguration: () => ({}),
   },
   window: {
-    registerWebviewViewProvider: (_, p) => { provider = p; return {}; }, showWarningMessage: () => {},
+    registerWebviewViewProvider: (_, p) => { provider = p; return {}; }, showWarningMessage: (text) => { warned.push(text); },
+    showInformationMessage: async (text, ...choices) => { informed.push(text); return choices.includes(press) ? press : undefined; },
     createWebviewPanel: (viewType, title) => {
       const posted = [];
       let onMsg, onDispose;
@@ -86,6 +87,22 @@ test('Ollama désactivé : ni réponse, ni modèle de décision', async () => {
   assert.ok(!c.calls.includes('ollama'));
   assert.ok(!c.calls.includes('décision'));
   assert.ok(c.calls.includes('claude'));
+});
+
+test('retour sur « Auto » après une IA imposée : le modèle de décision juge à nouveau', async () => {
+  const c = await chat({ 'order.difficile': ['codex'] });
+  const judged = () => c.calls.filter((n) => n === 'décision').length;
+  const reasons = () => c.posted.filter((m) => m.type === 'done').at(-1).item.reasons;
+  await c.ask('');
+  assert.equal(judged(), 1);
+  // Imposée deux fois : le juge n'est pas appelé, et n'est pas perdu pour la suite.
+  await c.ask('claude');
+  await c.ask('claude');
+  assert.equal(judged(), 1);
+  assert.deepEqual(reasons(), ['choix manuel']);
+  await c.ask('');
+  assert.equal(judged(), 2);
+  assert.deepEqual(reasons(), ['jugée']);
 });
 
 test('Antigravity désactivé : pas même interrogé sur son quota, ni après une panne', async () => {
@@ -401,35 +418,18 @@ test('continuer ne fait rien après une réponse normale', async () => {
 test('nouvelle conversation garde l’ancienne, qu’on peut reprendre avec son historique', async () => {
   const c = await chat({ 'order.difficile': ['antigravity'] });
   await c.ask();
-  const first = provider.id;
+  const first = provider.current.id;
   await commands['aiguilleur.newChat']();
-  assert.deepEqual(provider.items, []);
+  assert.deepEqual(provider.current.items, []);
   assert.deepEqual(provider.history.list().map((x) => x.id), [first]);
   provider.open(first);
-  assert.equal(provider.items.length, 2);
+  assert.equal(provider.current.items.length, 2);
   assert.equal(c.posted.filter((m) => m.type === 'load').at(-1).items.length, 2);
   await c.ask();
   assert.equal(provider.history.read(first).items.length, 4);
   provider.forget(first);
   assert.deepEqual(provider.history.list(), []);
-  assert.deepEqual(provider.items, []);
-});
-
-test('nouvelle conversation pendant une réponse : la réponse arrêtée reste dans l’ancienne', async () => {
-  await chat({ 'order.difficile': ['claude'] });
-  let started;
-  const running = new Promise((r) => { started = r; });
-  A.askClaudeAgent = P.askClaude = ({ signal }) => new Promise((_, reject) => {
-    signal.addEventListener('abort', () => reject(Object.assign(new Error('arrêt'), { kind: 'cancel', acted: true, changed: ['a.txt'] })));
-    started();
-  });
-  const asked = provider.onMessage({ type: 'ask', text: 'longue tâche' });
-  await running;
-  const old = provider.id;
-  await commands['aiguilleur.newChat']();
-  await asked;
-  assert.deepEqual(provider.items, []);
-  assert.equal(provider.history.read(old).items.at(-1).interrupted, true);
+  assert.deepEqual(provider.current.items, []);
 });
 
 test('la conversation d’avant la 0.8.0 est reprise dans l’historique', async () => {
@@ -440,7 +440,7 @@ test('la conversation d’avant la 0.8.0 est reprise dans l’historique', async
     globalStorageUri: { fsPath: fs.mkdtempSync(path.join(os.tmpdir(), 'aiguilleur-')) } });
   assert.equal(d.chat, undefined);
   assert.deepEqual(provider.history.list().map((x) => x.title), ['ancienne']);
-  assert.equal(d.conversation, provider.id);
+  assert.equal(d.conversation, provider.current.id);
 });
 
 // Une réponse que le test termine à la main : chaque appel attend dans « calls ».
@@ -456,7 +456,7 @@ async function held(changes = {}) {
   const last = (type) => c.posted.filter((m) => m.type === type).at(-1);
   return { ...c, send, call, last };
 }
-const questions = () => provider.items.filter((i) => i.role === 'user').map((i) => i.text);
+const questions = () => provider.current.items.filter((i) => i.role === 'user').map((i) => i.text);
 
 test('un message envoyé pendant une réponse attend, puis part seul', async () => {
   const c = await held();
@@ -471,7 +471,7 @@ test('un message envoyé pendant une réponse attend, puis part seul', async () 
   (await c.call(3)).end();
   await running;
   assert.deepEqual(questions(), ['une', 'deux', 'trois']);
-  assert.equal(provider.items.length, 6);
+  assert.equal(provider.current.items.length, 6);
   assert.deepEqual(c.last('queue').items, []);
   assert.deepEqual(c.posted.filter((m) => m.type === 'user').map((m) => m.item.text), ['une', 'deux', 'trois']);
 });
@@ -487,7 +487,7 @@ test('arrêter envoie le message en attente, qui garde la question arrêtée en 
   assert.match(sent, /une[\s\S]*arrêtée par l’utilisateur[\s\S]*deux/);
   next.end();
   await running;
-  assert.ok(provider.items[0].cancelled);
+  assert.ok(provider.current.items[0].cancelled);
   assert.equal(c.last('error'), undefined);
 });
 
@@ -499,8 +499,8 @@ test('après une panne, la file n’est pas envoyée : elle revient dans le cham
   (await c.call(1)).fail();
   await running;
   assert.deepEqual(c.last('error').restore, { text: 'une\n\ndeux', force: true });
-  assert.deepEqual(provider.items, []);
-  assert.deepEqual(provider.queue, []);
+  assert.deepEqual(provider.current.items, []);
+  assert.deepEqual(provider.current.queue, []);
 });
 
 test('panne après des modifications : la file revient aussi, la question reste', async () => {
@@ -517,7 +517,7 @@ test('panne après des modifications : la file revient aussi, la question reste'
   assert.deepEqual(questions(), ['une']);
 });
 
-test('un message en attente se reprend ; « Nouvelle conversation » vide la file', async () => {
+test('un message en attente se reprend', async () => {
   const c = await held();
   const running = c.send('une');
   await c.call(1);
@@ -525,11 +525,9 @@ test('un message en attente se reprend ; « Nouvelle conversation » vide la fil
   await provider.onMessage({ type: 'unqueue', id: c.last('queue').items[0].id });
   assert.equal(c.last('restore').text, 'deux');
   assert.deepEqual(c.last('queue').items, []);
-  await c.send('trois');
-  await commands['aiguilleur.newChat']();
+  (await c.call(1)).end();
   await running;
-  assert.deepEqual(provider.items, []);
-  assert.deepEqual(provider.queue, []);
+  assert.deepEqual(questions(), ['une']);
 });
 
 test('le juge voit la fin de la réponse précédente avec un message court, pas avec un long', async () => {
@@ -543,4 +541,226 @@ test('le juge voit la fin de la réponse précédente avec un message court, pas
   assert.equal(seen[3].previousAnswer, 'ok');
   assert.equal(seen[4].previousAnswer, undefined);
   assert.ok(c.calls.length);
+});
+
+// Plusieurs conversations : chacune a sa réponse, une seule est affichée.
+const fresh = () => { warned.length = 0; informed.length = 0; press = undefined; };
+const later = () => commands['aiguilleur.newChat']();
+
+test('« + » pendant une réponse : elle continue derrière, et se retrouve dans l’historique', async () => {
+  fresh();
+  const c = await held();
+  const first = c.send('une');
+  await c.call(1);
+  const a = provider.current.id;
+  later();
+  assert.deepEqual(provider.current.items, []);
+  assert.equal(c.last('load').busy, false);
+  const second = c.send('deux');
+  await c.call(2);
+  assert.deepEqual(provider.list().map((x) => [x.title, x.working]).sort(), [['deux', true], ['une', true]]);
+  const before = c.posted.length;
+  (await c.call(1)).end();
+  await first;
+  assert.ok(!c.posted.slice(before).some((m) => m.type === 'done'), 'la réponse cachée ne s’affiche pas ici');
+  assert.equal(provider.view.badge.value, 1);
+  assert.deepEqual(provider.list().map((x) => [x.title, !!x.working, !!x.unread]), [['deux', true, false], ['une', false, true]]);
+  provider.open(a);
+  assert.equal(c.last('load').items.length, 2);
+  assert.equal(provider.view.badge, undefined);
+  assert.deepEqual(provider.list().map((x) => [x.title, !!x.working, !!x.unread]), [['deux', true, false], ['une', false, false]]);
+  (await c.call(2)).end();
+  await second;
+  assert.deepEqual(provider.list().map((x) => [x.title, !!x.unread]), [['deux', true], ['une', false]]);
+});
+
+test('dans l’historique, les non lues remontent devant les conversations déjà lues, derrière celles en cours', async () => {
+  fresh();
+  const c = await held();
+  const first = c.send('non-lue');
+  await c.call(1);
+  later();
+  (await c.call(1)).end();
+  await first;
+  await new Promise((r) => setTimeout(r, 5));
+  const second = c.send('lue-recente');
+  (await c.call(2)).end();
+  await second;
+  later();
+  const third = c.send('en-cours');
+  await c.call(3);
+  assert.deepEqual(provider.list().map((x) => [x.title, !!x.working, !!x.unread]), [
+    ['en-cours', true, false],
+    ['non-lue', false, true],
+    ['lue-recente', false, false],
+  ]);
+  (await c.call(3)).end();
+  await third;
+});
+
+test('panneau fermé pendant la réponse : le rouvrir la montre, donc elle n’est plus « non lue »', async () => {
+  fresh();
+  const c = await held();
+  const running = c.send('une');
+  await c.call(1);
+  const view = provider.view;
+  provider.view = undefined; // ce que fait la fermeture du panneau
+  (await c.call(1)).end();
+  await running;
+  assert.equal(provider.list()[0].unread, true);
+  provider.view = view;
+  await provider.onMessage({ type: 'ready' });
+  assert.equal(provider.list()[0].unread, undefined);
+  assert.equal(provider.view.badge, undefined);
+});
+
+test('revenir sur une réponse en cours la montre là où elle en est, avec sa file ; ■ n’arrête qu’elle', async () => {
+  fresh();
+  const c = await held();
+  let say;
+  const claude = P.askClaude;
+  P.askClaude = (o) => { say = o.onText; return claude(o); };
+  const first = c.send('une');
+  await c.call(1);
+  const a = provider.current.id, sayFirst = say;
+  await c.send('suite');
+  sayFirst('Bon');
+  later();
+  const second = c.send('deux');
+  await c.call(2);
+  sayFirst('jour');
+  c.posted.length = 0;
+  provider.open(a);
+  assert.equal(c.last('load').busy, true);
+  assert.equal(c.last('text').text, 'Bonjour');
+  assert.deepEqual(c.last('queue').items.map((q) => q.text), ['suite']);
+  await provider.onMessage({ type: 'unqueue', id: c.last('queue').items[0].id });
+  await provider.onMessage({ type: 'stop', conv: a });
+  await first;
+  assert.equal(provider.list().filter((x) => x.working).length, 1);
+  (await c.call(2)).end();
+  await second;
+});
+
+test('la quatrième réponse attend une place, et peut être arrêtée avant', async () => {
+  fresh();
+  const c = await held();
+  const running = [];
+  for (const text of ['un', 'deux', 'trois']) { running.push(c.send(text)); await c.call(running.length); later(); }
+  const fourth = c.send('quatre');
+  for (let i = 0; i < 5; i += 1) await soon();
+  assert.ok(c.last('slot'));
+  assert.equal(provider.list().filter((x) => x.working).length, 3);
+  await provider.onMessage({ type: 'stop' });
+  await fourth;
+  assert.equal(c.last('error').restore.text, 'quatre');
+  const again = c.send('quatre');
+  (await c.call(1)).end();
+  (await c.call(4)).end();
+  await again;
+  assert.equal(c.last('done').item.text, 'ok');
+  (await c.call(2)).end(); (await c.call(3)).end();
+  await Promise.all(running);
+  assert.equal(provider.slots.free.length, 3);
+});
+
+test('une panne derrière : la question n’est pas perdue', async () => {
+  fresh();
+  const c = await held();
+  const first = c.send('une');
+  await c.call(1);
+  const a = provider.current.id;
+  later();
+  (await c.call(1)).fail();
+  await first;
+  assert.deepEqual(provider.list().map((x) => x.title), ['une']);
+  assert.equal(provider.view.badge.value, 1);
+  provider.open(a);
+  assert.deepEqual(c.last('error').restore, { text: 'une', force: true });
+});
+
+test('un accord attendu derrière : pastille, une notification, et « Ouvrir » y mène', async () => {
+  fresh();
+  const seen = [];
+  const c = await agentChat(async (o) => {
+    seen.push(await o.onPermission({ kind: 'execute', rawInput: { command: 'rm x' } }));
+    return { text: 'fini', model: 'opus', agent: true };
+  });
+  const running = c.ask();
+  const a = provider.current.id;
+  press = 'Ouvrir';
+  later();
+  while (!informed.length) await soon();
+  await soon();
+  assert.match(informed[0], /« question » attend ton accord/);
+  assert.equal(informed.length, 1);
+  assert.equal(provider.current.id, a);
+  assert.equal(provider.view.badge, undefined);
+  const request = c.posted.filter((m) => m.type === 'permission').at(-1);
+  await provider.onMessage({ type: 'permission-answer', id: request.id, ok: true });
+  await running;
+  assert.deepEqual(seen, [true]);
+});
+
+test('le même fichier modifié par deux conversations en cours : prévenu une fois, et noté dans les réponses', async () => {
+  fresh();
+  const work = [];
+  const c = await agentChat((o) => new Promise((resolve) => { work.push({ change: o.onChange, end: () => resolve({ text: 'fini', model: 'opus', agent: true, acted: true, changed: ['notes/a.md'] }) }); }));
+  const first = c.ask();
+  while (work.length < 1) await soon();
+  const a = provider.current;
+  later();
+  const second = c.ask();
+  while (work.length < 2) await soon();
+  work[0].change(['notes/a.md']);
+  work[1].change(['b.md']);
+  assert.equal(warned.length, 0);
+  work[1].change(['b.md', 'notes/a.md']);
+  work[0].change(['notes/a.md']);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /a\.md/);
+  work[0].end(); work[1].end();
+  await Promise.all([first, second]);
+  for (const conv of [a, provider.current]) assert.match(conv.items.at(-1).notes.join(), /aussi été modifié/);
+});
+
+test('les réponses simultanées n’écrivent pas dans les mêmes dossiers de réglages', async () => {
+  fresh();
+  const work = [];
+  const c = await agentChat(async () => {}, { 'order.difficile': ['codex'] });
+  A.askCodexAgent = (o) => new Promise((resolve) => { work.push({ home: path.basename(o.home), end: () => resolve({ text: 'ok', model: 'faux', agent: true }) }); });
+  const first = c.ask();
+  while (work.length < 1) await soon();
+  later();
+  const second = c.ask();
+  while (work.length < 2) await soon();
+  assert.deepEqual(work.map((w) => w.home), ['codex', 'codex-2']);
+  for (const w of work) w.end();
+  await Promise.all([first, second]);
+});
+
+test('supprimer une conversation en cours est refusé', async () => {
+  fresh();
+  const c = await held();
+  const running = c.send('une');
+  await c.call(1);
+  const a = provider.current.id;
+  provider.forget(a);
+  assert.match(informed[0], /arrête-la avant/);
+  (await c.call(1)).end();
+  await running;
+  provider.forget(a);
+  assert.deepEqual(provider.list(), []);
+});
+
+test('quitter une conversation vide emporte la question commencée et ses pièces', async () => {
+  fresh();
+  const c = await chat({ 'order.difficile': ['claude'] });
+  await c.ask();
+  const a = provider.current.id;
+  later();
+  await provider.onMessage({ type: 'drop', files: [{ name: 'n.txt', data: Buffer.from('x').toString('base64') }] });
+  provider.open(a);
+  assert.equal(c.posted.filter((m) => m.type === 'load').at(-1).carry, true);
+  assert.deepEqual(c.posted.filter((m) => m.type === 'pending').at(-1).files.map((f) => f.name), ['n.txt']);
 });

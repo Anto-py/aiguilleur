@@ -112,6 +112,15 @@ async function choose({ call, sessionId, config }, { model, effort, onNote }) {
 
 const WRITES = ['edit', 'delete', 'move', 'execute'];
 
+// Codex écrit souvent par une commande. Les fichiers qu'elle nomme et qui ont changé depuis son début :
+// un script qui en modifie d'autres sans les nommer échappe à ce relevé.
+function writtenBy(command, dir, since) {
+  const words = new Set([].concat(command || []).join(' ').slice(0, 20000).split(/[\s'"`=;|&<>()]+/).map((w) => w.replace(/\\+$/, '')).filter((w) => w && w.length < 500));
+  return [...words].map((w) => path.resolve(dir, w)).filter((file) => {
+    try { const stat = fs.statSync(file); return stat.isFile() && stat.mtimeMs >= since; } catch { return false; }
+  });
+}
+
 // Les sous-agents internes de chaque programme, reconnus dans leurs appels d'outils (formes relevées
 // en réel). Claude et Ollama disent ce qu'ils font, Antigravity seulement qu'ils sont lancés.
 function nativeSubagent(call) {
@@ -135,11 +144,11 @@ function nativeSubagent(call) {
 
 // Une session ACP, une question. spec : start() lance le programme, meta accompagne la session,
 // configure() règle modèle et mode et renvoie { model, modes } (les modes tolérés ensuite).
-async function runAgent(spec, { messages, root, level, delegation, hold, signal, timeoutMs, onText, onTool = () => {}, onPermission, onQuota = () => {}, onContext = () => {}, onSubagent }) {
+async function runAgent(spec, { messages, root, level, delegation, hold, signal, timeoutMs, onText, onTool = () => {}, onPermission, onQuota = () => {}, onContext = () => {}, onChange = () => {}, onSubagent }) {
   if (signal?.aborted) throw new P.ProviderError('cancel', 'Arrêté');
   const child = spec.start();
   let text = '', gap = false, sessionId, acted = false, refused = false, pending = 0, timer, context, modes;
-  const calls = new Map(), changed = new Set(), natives = new Map();
+  const calls = new Map(), began = new Map(), changed = new Set(), natives = new Map();
   // Met à jour les cartes et dit si l'appel y figure, pour ne pas le répéter dans la liste des actions.
   const track = (call) => {
     if (!onSubagent) return false;
@@ -179,13 +188,17 @@ async function runAgent(spec, { messages, root, level, delegation, hold, signal,
   const record = (update) => {
     const call = normalize({ ...calls.get(update.toolCallId), ...Object.fromEntries(Object.entries(update).filter(([, v]) => v !== undefined && v !== null)) });
     calls.set(update.toolCallId, call);
+    if (!began.has(update.toolCallId)) began.set(update.toolCallId, Date.now());
     if (call.status !== 'completed' || delegating(call)) return;
     if (WRITES.includes(call.kind)) acted = true;
     if (['edit', 'delete', 'move'].includes(call.kind)) {
       for (const l of [...(call.locations || []), ...(call.content || []).filter((c) => c.type === 'diff')]) {
         if (l.path) changed.add(path.relative(root, l.path) || l.path);
       }
+      onChange([...changed]);
     }
+    // Une seconde de marge : la commande peut être annoncée juste après son départ.
+    if (call.kind === 'execute') onChange(writtenBy(call.rawInput?.command, call.rawInput?.cwd || root, began.get(update.toolCallId) - 1000));
   };
 
   agent = connect(child, {
@@ -426,4 +439,4 @@ async function askOllamaAgent({ model, key, configDir, target, onNote = () => {}
   } finally { proxy.close(); }
 }
 
-module.exports = { askClaudeAgent, askAntigravityAgent, askCodexAgent, askOllamaAgent, listCodexModels, codexUsage, prepareCodexHome, command, instructions, restrictions, sessionOptions, ADAPTER };
+module.exports = { writtenBy, askClaudeAgent, askAntigravityAgent, askCodexAgent, askOllamaAgent, listCodexModels, codexUsage, prepareCodexHome, command, instructions, restrictions, sessionOptions, ADAPTER };

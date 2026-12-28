@@ -48,7 +48,7 @@ class History {
 const when = (date) => new Date(date).toLocaleString('fr-BE', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 // La liste native de l'éditeur : on tape pour chercher, Entrée reprend, la corbeille supprime en deux clics.
-function pickConversation({ vscode, history, current, open, remove }) {
+function pickConversation({ vscode, list, current, open, remove }) {
   const picker = vscode.window.createQuickPick();
   picker.title = 'Conversations de ce dossier';
   picker.placeholder = 'Chercher dans les titres, Entrée pour reprendre';
@@ -57,11 +57,12 @@ function pickConversation({ vscode, history, current, open, remove }) {
   const sure = { iconPath: new vscode.ThemeIcon('check'), tooltip: 'Confirmer la suppression' };
   let armed;
   const draw = () => {
-    picker.items = history.list().map((c) => ({
-      id: c.id, label: c.title,
-      description: `${when(c.date)}${c.id === current() ? ' · ouverte' : ''}`,
+    picker.items = list().map((c) => ({
+      id: c.id,
+      label: c.working ? `$(loading~spin) ${c.title}` : c.unread ? `$(circle-filled) ${c.title}` : c.title,
+      description: `${c.working ? 'en cours' : c.unread ? `non lu · ${when(c.date)}` : when(c.date)}${c.id === current() ? ' · ouverte' : ''}`,
       detail: c.id === armed ? 'Clique sur la coche pour supprimer définitivement, avec ses pièces jointes.' : undefined,
-      buttons: [c.id === armed ? sure : trash],
+      buttons: c.busy ? [] : [c.id === armed ? sure : trash], // on arrête une réponse avant de supprimer
     }));
     if (!picker.items.length) picker.placeholder = 'Aucune conversation enregistrée pour ce dossier';
   };

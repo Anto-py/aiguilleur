@@ -61,7 +61,7 @@ async function chat({ agents, changes = {}, question = 'question', forced }) {
   const posted = [];
   provider.view = { webview: { postMessage: (m) => posted.push(structuredClone(m)) } };
   await provider.onMessage({ type: 'ask', text: question, forced });
-  return { posted, item: posted.findLast((m) => m.type === 'done')?.item, error: posted.find((m) => m.type === 'error'), items: provider.items };
+  return { posted, item: posted.findLast((m) => m.type === 'done')?.item, error: posted.find((m) => m.type === 'error'), items: provider.current.items };
 }
 const DIFFICILE = 'J’ai un deadlock dans mon code';
 

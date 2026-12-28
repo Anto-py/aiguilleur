@@ -38,6 +38,21 @@ test('le titre est la première vraie question, sur une ligne et coupé', () => 
   assert.equal(titleOf([]), 'Sans titre');
 });
 
+test('la liste marque les réponses en cours (sans corbeille) et les réponses non lues', () => {
+  const picker = { show() {}, onDidAccept() {}, onDidTriggerItemButton() {}, onDidHide() {} };
+  const vscode = { window: { createQuickPick: () => picker }, ThemeIcon: class {} };
+  const date = new Date().toISOString();
+  pickConversation({ vscode, current: () => 'x', open() {}, remove() {},
+    list: () => [{ id: 'a', title: 'A', date, busy: true, working: true }, { id: 'b', title: 'B', date, unread: true }, { id: 'c', title: 'C', date }] });
+  assert.match(picker.items[0].description, /^en cours/);
+  assert.equal(picker.items[0].buttons.length, 0);
+  assert.match(picker.items[1].label, /^\$\(circle-filled\) B$/);
+  assert.match(picker.items[1].description, /^non lu · /);
+  assert.equal(picker.items[1].buttons.length, 1);
+  assert.ok(!/en cours|non lu/.test(picker.items[2].description));
+  assert.equal(picker.items[2].buttons.length, 1);
+});
+
 test('la liste : Entrée reprend, la corbeille supprime seulement après confirmation', () => {
   const h = new History(temp()), id = newId(), opened = [], removed = [];
   h.save(id, talk('question'));
@@ -45,7 +60,7 @@ test('la liste : Entrée reprend, la corbeille supprime seulement après confirm
   const picker = { show() {}, hide() {}, dispose() {}, onDidAccept: (f) => { on.accept = f; },
     onDidTriggerItemButton: (f) => { on.button = f; }, onDidHide: () => {} };
   const vscode = { window: { createQuickPick: () => picker }, ThemeIcon: class { constructor(n) { this.id = n; } } };
-  pickConversation({ vscode, history: h, current: () => id, open: (i) => opened.push(i), remove: (i) => removed.push(i) });
+  pickConversation({ vscode, list: () => h.list(), current: () => id, open: (i) => opened.push(i), remove: (i) => removed.push(i) });
   assert.match(picker.items[0].description, /ouverte/);
   picker.selectedItems = [picker.items[0]];
   on.accept();

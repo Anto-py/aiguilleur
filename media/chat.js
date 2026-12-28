@@ -1,5 +1,8 @@
 /* global acquireVsCodeApi */
 const vs = acquireVsCodeApi();
+let conv; // la conversation affichée
+const drafts = new Map(); // ce qui était en cours de saisie dans les autres
+const tell = (m) => vs.postMessage({ ...m, conv });
 const $ = (id) => document.getElementById(id);
 const log = $('log'), input = $('input');
 let busy = false, live;
@@ -33,7 +36,7 @@ function markdown(src) {
       while (++i < lines.length && lines[i].trim() !== fence) body.push(lines[i]);
       const box = el('div', 'code'), pre = el('pre'), b = el('button', 'ghost', 'Copier'), text = body.join('\n');
       b.type = 'button';
-      b.onclick = () => { vs.postMessage({ type: 'copy', text }); b.textContent = 'Copié'; setTimeout(() => { b.textContent = 'Copier'; }, 1500); };
+      b.onclick = () => { tell({ type: 'copy', text }); b.textContent = 'Copié'; setTimeout(() => { b.textContent = 'Copier'; }, 1500); };
       pre.append(el('code', '', text)); box.append(pre, b); root.append(box);
     } else if ((m = l.match(/^#{1,6}\s+(.*)/))) { flush(); list = null; const h = el('h4'); inline(h, m[1]); root.append(h); }
     else if ((m = l.match(/^\s*([-*]|\d+[.)])\s+(.*)/))) {
@@ -115,7 +118,7 @@ function queued(items) {
   box.replaceChildren(...items.map((q) => {
     const row = el('div', 'queued'), back = el('button', 'ghost', 'Reprendre');
     back.type = 'button'; back.title = 'Retirer de la file et remettre dans le champ de saisie';
-    back.onclick = () => vs.postMessage({ type: 'unqueue', id: q.id });
+    back.onclick = () => tell({ type: 'unqueue', id: q.id });
     const what = el('div', 'queued-text', q.text);
     what.title = q.files.length ? `${q.text}\nJoint : ${q.files.join(', ')}` : q.text;
     row.append(el('small', '', 'En attente'), what, back);
@@ -131,7 +134,7 @@ function retryButton() {
   if (busy || !last?.classList.contains('bot') || (last.dataset.acted && !resume)) return;
   const b = el('button', 'ghost retry', resume ? 'Continuer' : 'Relancer avec plus fort'); b.type = 'button';
   if (resume) b.title = 'En « Auto », une autre IA reprend. Pour l’imposer, choisis-la dans la liste du bas.';
-  b.onclick = () => vs.postMessage(resume ? { type: 'continue', forced: $('who').value } : { type: 'retry' });
+  b.onclick = () => tell(resume ? { type: 'continue', forced: $('who').value } : { type: 'retry' });
   last.append(b);
 }
 const bottom = () => { log.scrollTop = log.scrollHeight; };
@@ -142,7 +145,7 @@ function chips(list) {
   box.replaceChildren(...list.map((f) => {
     const chip = el('span', 'chip', f.name), x = el('button', 'ghost', '×');
     x.type = 'button'; x.title = 'Retirer'; x.setAttribute('aria-label', `Retirer ${f.name}`);
-    x.onclick = () => vs.postMessage({ type: 'detach', id: f.id });
+    x.onclick = () => tell({ type: 'detach', id: f.id });
     chip.append(x); return chip;
   }));
 }
@@ -221,7 +224,7 @@ function permission(m) {
   const bar = el('div', 'bar');
   for (const [text, ok, cls] of [['Refuser', false, 'ghost'], ['Autoriser', true, '']]) {
     const b = el('button', cls, text); b.type = 'button';
-    b.onclick = () => { vs.postMessage({ type: 'permission-answer', id: m.id, ok }); bar.replaceChildren(el('span', '', ok ? 'Autorisé' : 'Refusé')); waiting.delete(m.id); activity(); };
+    b.onclick = () => { tell({ type: 'permission-answer', id: m.id, ok }); bar.replaceChildren(el('span', '', ok ? 'Autorisé' : 'Refusé')); waiting.delete(m.id); activity(); };
     bar.append(b);
   }
   card.append(bar); live.actions.append(card); waiting.add(m.id); activity(); bottom();
@@ -240,7 +243,7 @@ function agentLine(a) {
   line.replaceChildren(AGENT[a.state](a.folder));
   if (a.state !== 'untrusted') return;
   const b = el('button', 'ghost', 'Approuver ce dossier'); b.type = 'button';
-  b.onclick = () => vs.postMessage({ type: 'trust' });
+  b.onclick = () => tell({ type: 'trust' });
   line.append(b);
 }
 function intro() {
@@ -262,8 +265,8 @@ const elapsed = () => {
   $('busy-time').textContent = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}`;
 };
 const does = (verb) => activity(`${worker || 'L’agent'} ${verb}…`);
-function setBusy(v) {
-  if (v && !busy) { waiting.clear(); worker = undefined; since = Date.now(); elapsed(); activity('Préparation…'); timer = setInterval(elapsed, 1000); }
+function setBusy(v, from) {
+  if (v && !busy) { waiting.clear(); worker = undefined; since = from || Date.now(); elapsed(); activity('Préparation…'); timer = setInterval(elapsed, 1000); }
   if (!v) clearInterval(timer);
   $('busy').hidden = !v;
   busy = v;
@@ -279,17 +282,17 @@ addEventListener('resize', grow);
 // L'extension affiche la question, ou la met en file si une réponse est en cours.
 function submit() {
   const text = input.value.trim(); if (!text) return;
-  vs.postMessage({ type: 'ask', text, forced: $('who').value });
+  tell({ type: 'ask', text, forced: $('who').value });
   input.value = ''; grow();
 }
 // Le bouton arrête pendant une réponse ; Entrée envoie toujours.
-$('form').onsubmit = (e) => { e.preventDefault(); if (busy) vs.postMessage({ type: 'stop' }); else submit(); };
+$('form').onsubmit = (e) => { e.preventDefault(); if (busy) tell({ type: 'stop' }); else submit(); };
 input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } };
-$('attach').onclick = () => vs.postMessage({ type: 'attach' });
-$('pick').onclick = () => vs.postMessage({ type: 'pick' });
-$('order').onclick = () => vs.postMessage({ type: 'compose' });
-for (const key of ['effort', 'level']) $(key).onchange = () => vs.postMessage({ type: 'set', key, value: $(key).value });
-$('cost').onchange = () => vs.postMessage({ type: 'preset', id: $('cost').value });
+$('attach').onclick = () => tell({ type: 'attach' });
+$('pick').onclick = () => tell({ type: 'pick' });
+$('order').onclick = () => tell({ type: 'compose' });
+for (const key of ['effort', 'level']) $(key).onchange = () => tell({ type: 'set', key, value: $(key).value });
+$('cost').onchange = () => tell({ type: 'preset', id: $('cost').value });
 
 // Glisser-déposer. VSCodium ne laisse le dépôt arriver jusqu'ici que si Maj est tenue.
 const carries = (dt) => [...dt.types].some((t) => /^(files|text\/uri-list|resourceurls|application\/vnd\.code\.uri-list)$/i.test(t));
@@ -311,24 +314,34 @@ addEventListener('drop', async (e) => {
   const dt = e.dataTransfer, dropped = [...dt.files];
   let uris = (dt.getData('application/vnd.code.uri-list') || dt.getData('text/uri-list')).split(/\r?\n/).filter((u) => u.startsWith('file:'));
   if (!uris.length) { try { uris = JSON.parse(dt.getData('resourceurls') || '[]').filter((u) => u.startsWith('file:')); } catch { /* format inattendu */ } }
-  if (uris.length) return vs.postMessage({ type: 'drop-uris', uris });
+  if (uris.length) return tell({ type: 'drop-uris', uris });
   for (const f of dropped) {
     if (f.size > 20 * 1024 * 1024) { complain(`« ${f.name} » dépasse 20 Mo.`); continue; }
-    try { vs.postMessage({ type: 'drop', files: [{ name: f.name, data: await base64(f) }] }); }
+    try { tell({ type: 'drop', files: [{ name: f.name, data: await base64(f) }] }); }
     catch { complain(`« ${f.name} » n’a pas pu être lu (un dossier ne peut pas être joint).`); }
   }
 });
 
+// Chaque conversation garde sa question commencée ; « carry » : elle suit, l'ancienne étant vide.
+function switchTo(id, carry) {
+  if (conv && carry) input.value = [drafts.get(id), input.value].filter(Boolean).join('\n\n');
+  else if (conv) { drafts.set(conv, input.value); input.value = drafts.get(id) || ''; }
+  drafts.delete(id);
+  conv = id;
+  setBusy(false); // l'activité et son chronomètre étaient ceux de l'autre
+  grow();
+}
 let pending;
 function draw() { pending = 0; if (!live) return; const n = near(); live.body.replaceChildren(markdown(live.text)); if (n) bottom(); }
 
 addEventListener('message', ({ data: m }) => {
   if (m.type === 'load') {
+    if (m.id && m.id !== conv) switchTo(m.id, m.carry);
     log.textContent = ''; live = null; subs.clear(); m.items.forEach(add);
     const last = [...m.items].reverse().find((i) => i.role === 'assistant');
     contextMeter(last?.context, last?.dropped);
     if (!m.items.length) { log.append(el('p', 'empty')); intro(); }
-    if (m.busy !== undefined) setBusy(m.busy); retryButton(); bottom();
+    if (m.busy !== undefined) setBusy(m.busy, m.since); retryButton(); bottom();
   } else if (m.type === 'busy') { if (m.busy) subs.clear(); setBusy(m.busy); }
   else if (m.type === 'sub') {
     if (!live) start();
@@ -337,6 +350,7 @@ addEventListener('message', ({ data: m }) => {
     if (running) activity(`${running} sous-agent${running > 1 ? 's' : ''} au travail…`); else does('réfléchit');
   }
   else if (m.type === 'start') { worker = BRIEF[m.provider]; does('réfléchit'); start(m); bottom(); }
+  else if (m.type === 'slot') activity('Trois réponses sont déjà en cours : celle-ci attend son tour');
   else if (m.type === 'deciding') { activity('Choix de l’IA…'); start(); bottom(); }
   else if (m.type === 'tool' && live) { const n = near(); tool(m); if (!m.hidden) does(['completed', 'failed'].includes(m.status) ? 'réfléchit' : 'agit'); if (n) bottom(); }
   else if (m.type === 'permission') permission(m);
@@ -355,4 +369,4 @@ addEventListener('message', ({ data: m }) => {
     $('level').disabled = m.agent.state !== 'active';
   }
 });
-vs.postMessage({ type: 'ready' });
+tell({ type: 'ready' });
