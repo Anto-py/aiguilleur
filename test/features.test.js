@@ -48,3 +48,22 @@ test('le nombre d’anciens messages non renvoyés est signalé', async () => {
   const { result } = await route([long, { role: 'assistant', content: 'b'.repeat(2000) }, { role: 'user', content: 'c' }]);
   assert.equal(result.dropped, 2);
 });
+
+test('Clef reçoit dans ses critères moyenne le wrapup, le commit, le push et la publication', async () => {
+  let sent;
+  const orig = global.fetch;
+  global.fetch = async (_, init) => {
+    sent = JSON.parse(init.body);
+    return { ok: true, json: async () => ({ answers: { tier: { choice: 'moyenne', probabilities: { moyenne: 0.92 } } }, usage: { input_tokens: 10, output_tokens: 0 } }) };
+  };
+  try {
+    const r = await P.decideTier({ text: 'wrapup et publie', model: 'clef-2', key: 'cle-test' });
+    assert.equal(r.tier, 'moyenne');
+    const c = sent.questions.tier.criteria;
+    assert.match(c.moyenne, /wrap-up/i);
+    assert.match(c.moyenne, /commit/i);
+    assert.match(c.moyenne, /push/i);
+    assert.match(c.moyenne, /publish/i);
+    assert.match(c.difficile, /infrastructure deployment/i);
+  } finally { global.fetch = orig; }
+});

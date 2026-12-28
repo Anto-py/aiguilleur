@@ -44,6 +44,10 @@ const HARD = [
   [/démontre|\bpreuve|\bprove\b|théorème|theorem/u, 'raisonnement formel'],
   [/étape par étape|step by step|plan détaillé|compare.+(avantages|trade-?offs)/u, 'raisonnement en étapes'],
 ];
+// Clôture de session et opérations git : moyenne par défaut, sans hériter d'un « difficile » précédent.
+const MEDIUM = [
+  [/\bwrap[- ]?up\b|cl[oô]ture\p{L}* la session|fin de session|(?<!message de )\bcommitt?(?:e[rz]?|ons|s)?\b(?!\s+message)|\bpush(?:e[rz]?|ons)?\b|\bpouss(?:e[rz]?|ons)\b|\bpubli(?:e[rz]?|ons)\b/u, 'clôture ou git'],
+];
 // Simple : il faut le reconnaître. Tout le reste est au moins moyen.
 const EASY = [
   [/^(bonjour|salut|hello|merci|thanks|ok merci)(?!\p{L})/u, 'politesse'],
@@ -75,14 +79,16 @@ function classify(text, opts = {}) {
   const size = t.length + (opts.attachedChars || 0);
   const definition = t.length < 200 && !opts.attachedChars && DEFINITION.test(t);
   const hard = definition ? [] : HARD.filter(([re]) => re.test(t)).map(([, label]) => label);
-  const easy = definition ? 'définition' : EASY.find(([re]) => re.test(t))?.[1];
+  const medium = definition ? undefined : MEDIUM.find(([re]) => re.test(t))?.[1];
+  const easy = definition ? 'définition' : medium ? undefined : EASY.find(([re]) => re.test(t))?.[1];
   let level = hard.length ? 2 : easy && (t.match(/\?/g) || []).length <= 2 ? 0 : 1;
   reasons.push(...hard);
   if (level === 0) reasons.push(easy);
+  else if (level === 1 && medium) reasons.push(medium);
   if (opts.attachedChars || /```/.test(t)) reasons.push('contient du code');
   if (size > 6000 && level < 2) { level++; reasons.push('contexte long'); }
   // « et pourquoi ? » après une question dure reste une question dure.
-  if (!easy && opts.previousTier && t.length < 120) {
+  if (!easy && !medium && opts.previousTier && t.length < 120) {
     const prev = TIERS.indexOf(opts.previousTier);
     if (prev > level) { level = prev; reasons.push('suite de la question précédente'); }
   }

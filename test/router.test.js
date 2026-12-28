@@ -135,3 +135,16 @@ test('une réponse courte peut monter le niveau, jamais le baisser', () => {
   assert.equal(floor({ tier: 'difficile', reasons: ['jugée'] }, 'moyenne').tier, 'difficile');
   assert.deepEqual(floor({ tier: 'simple', reasons: ['jugée'] }, 'simple'), { tier: 'simple', reasons: ['jugée'] });
 });
+
+test('wrapup, commit, push et publication sont classés moyenne, même après du difficile', () => {
+  const asks = ['wrapup', '/wrapup', 'wrapup, mets à jour et publie', 'Ça fonctionne wrapup et publie',
+    'commite et pousse', 'pousse sur GitHub', 'publie mes changements', 'merci, fais un wrapup'];
+  for (const text of asks) {
+    assert.equal(classify(text).tier, 'moyenne', text);
+    assert.equal(classify(text, { previousTier: 'difficile' }).tier, 'moyenne', `${text} après difficile`);
+  }
+  assert.equal(classify('Écris un message de commit').tier, 'simple');
+  assert.equal(classify('C’est quoi git push ?').tier, 'simple');
+  assert.equal(classify('Pourquoi mon push échoue ?').tier, 'difficile');
+  assert.equal(classify('Déploie le site sur Coolify').tier, 'difficile');
+});

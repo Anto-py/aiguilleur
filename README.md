@@ -56,8 +56,8 @@ Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`.
 | Niveau | Demandes |
 |---|---|
 | Simple | question de fait ou de définition ; traduire, reformuler ; déplacer, renommer, créer des dossiers |
-| Moyenne | tenir des fichiers à jour ; coder sans toucher aux données ; expliquer ou comparer |
-| Difficile | concevoir un projet ; toucher aux données ; panne inexpliquée ; sécurité, connexion, paiement, déploiement |
+| Moyenne | tenir des fichiers à jour ; clôture de session (`wrapup`), commit, push et publication de dépôt ; coder sans toucher aux données ; expliquer ou comparer |
+| Difficile | concevoir un projet ; toucher aux données ; panne inexpliquée ; sécurité, connexion, paiement, déploiement serveur |
 
 Les règles locales ne voient que des mots : sans Clef, une demande qu'elles ne reconnaissent pas est classée moyenne, même si elle est difficile. « Relancer avec plus fort » monte d'un niveau.
 

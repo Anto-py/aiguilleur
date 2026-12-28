@@ -268,8 +268,8 @@ async function decideTier({ text, attached, previousQuestion, previousTier, prev
       instructions: 'How capable must an AI model be to handle `question` correctly? Judge the nature of the work and what a mistake would cost, not the wording or the length. Judge the request itself: a cosmetic change in a project that has a database does not touch data, while adding a saved field does, even if no database is mentioned. If it only makes sense as a follow-up, take the previous question into account.' + follow,
       criteria: {
         simple: 'A small model is enough: a factual or definition question, translation, rewording, small talk; moving, renaming or sorting files, creating folders.',
-        moyenne: 'Needs a competent model: keeping files up to date, writing or fixing code that does not touch stored data, explaining or comparing.',
-        difficile: 'Needs the best model: designing a software project; anything touching data (database, schema, migration, saving or deleting records); an unexplained failure; security, user login, payment, deployment; proof, large refactoring, or a short question with a deep or counter-intuitive answer.',
+        moyenne: 'Needs a competent model: keeping files up to date; session wrap-up (/wrapup, closing a session, updating the journal); committing, pushing, syncing, or publishing changes or repositories (even after a difficult task); writing or fixing code that does not touch stored data; explaining or comparing.',
+        difficile: 'Needs the best model: designing a software project; anything touching data (database, schema, migration, saving or deleting records); an unexplained failure; security, user login, payment, server or production infrastructure deployment; proof, large refactoring, or a short question with a deep or counter-intuitive answer.',
       } } } }),
   });
   if (!res.ok) throw new ProviderError('error', `Ollama ${res.status}`);
