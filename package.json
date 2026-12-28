@@ -2,7 +2,7 @@
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
   "description": "Agent qui répartit les demandes entre Claude Code, Antigravity, Codex et Ollama Cloud selon la difficulté et les quotas.",
-  "version": "0.6.2",
+  "version": "0.6.5",
   "publisher": "local",
   "author": "Antonin Bareau (https://antoninbareau.eu)",
   "repository": {
@@ -260,6 +260,14 @@
         "aiguilleur.ollama.prices": {
           "type": "object",
           "default": {
+            "deepseek-v4.1-flash": [
+              0.3,
+              1.2
+            ],
+            "deepseek-v4.1-flash:1214": [
+              0.3,
+              1.2
+            ],
             "gemma4:31b": [
               0.14,
               0.4

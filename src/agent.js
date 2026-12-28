@@ -325,6 +325,20 @@ async function listCodexModels(options) {
   } finally { clearTimeout(timer); P.kill(child); }
 }
 
+// Le quota du compte Codex, lu par son serveur d'application : aucune question n'est envoyée au modèle.
+async function codexUsage({ cmd, root, home, authSource, command: fake }) {
+  prepareCodexHome(home, root, authSource);
+  const [exe, args] = fake || [executableOf(cmd), ['app-server']];
+  const child = P.launch(exe, args, root, { ...command().env, CODEX_HOME: home });
+  const server = connect(child, { onUpdate() {}, onPermission: async () => false });
+  const timer = setTimeout(() => server.fail(new Error('Codex ne répond pas.')), 20000);
+  try {
+    await server.call('initialize', { clientInfo: { name: 'aiguilleur', title: 'Aiguilleur', version: require('../package.json').version } });
+    server.notify('initialized');
+    return await server.call('account/rateLimits/read');
+  } finally { clearTimeout(timer); P.kill(child); }
+}
+
 // Ollama Cloud passe par le programme de Claude Code, avec des réglages à part (ni skills ni MCP personnels).
 async function askOllamaAgent({ model, key, configDir, target, onNote = () => {}, onQuota, onContext, level, ...options }) {
   if (!key) throw new P.ProviderError('auth', 'Clé Ollama absente. Clique sur l’icône de clé en haut du chat.');
@@ -340,4 +354,4 @@ async function askOllamaAgent({ model, key, configDir, target, onNote = () => {}
   } finally { proxy.close(); }
 }
 
-module.exports = { askClaudeAgent, askAntigravityAgent, askCodexAgent, askOllamaAgent, listCodexModels, prepareCodexHome, instructions, restrictions, sessionOptions, ADAPTER };
+module.exports = { askClaudeAgent, askAntigravityAgent, askCodexAgent, askOllamaAgent, listCodexModels, codexUsage, prepareCodexHome, instructions, restrictions, sessionOptions, ADAPTER };

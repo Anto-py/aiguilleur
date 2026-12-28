@@ -97,11 +97,14 @@ Avec un dossier ouvert et approuvé, l'IA choisie agit sur ses fichiers.
 |---|---|
 | Réflexion | Niveau demandé au modèle. « Auto » garde le réglage de chaque service et le modèle de la liste d'ordre. Sinon, le niveau le plus proche que le modèle propose. |
 | Permissions | Équilibré, prudent ou libre (voir « Agent »). |
-| Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. Il signale les anciens messages non renvoyés (au-delà de 60 000 caractères). Taille totale inconnue pour Antigravity. |
+| Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter). |
+| Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. Il signale les anciens messages non renvoyés (au-delà de 60 000 caractères). Taille totale inconnue pour Antigravity. Détail en jetons au survol. |
+
+En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inconnu) ; le survol donne le détail et l'heure de remise à zéro.
 
 ## Pièces jointes
 
-- « Joindre un fichier », clic droit « Aiguilleur : Joindre au chat » dans l'explorateur, ou glisser-déposer **en tenant Maj** (sans Maj, VSCodium ouvre le fichier).
+- Bouton trombone, clic droit « Aiguilleur : Joindre au chat » dans l'explorateur, ou glisser-déposer **en tenant Maj** (sans Maj, VSCodium ouvre le fichier).
 - 10 pièces au plus. Image : 5 Mo ; PDF et autres : 20 Mo.
 - Un texte jusqu'à 50 000 caractères va à tous les services.
 - Image, PDF, fichier non textuel ou texte plus long : Claude Code seulement, pour toute la suite de la conversation. Un fichier non textuel demande l'agent, qui peut devoir lancer une commande pour le lire.
@@ -109,9 +112,9 @@ Avec un dossier ouvert et approuvé, l'IA choisie agit sur ses fichiers.
 ## Quotas
 
 - **Antigravity :** lus avec `agy usage --json` (version 1.5.22 ou plus récente).
-- **Claude Code :** connus après la première réponse, quand le service les transmet.
-- **Codex :** non lus. Une limite atteinte n'est reconnue que par le texte de l'erreur.
-- **Ollama :** tokens comptés ici seulement. L'estimation en dollars utilise `aiguilleur.ollama.prices` (tarifs de décembre 2026) : complète-le si tu changes de modèle. L'usage fait ailleurs n'est pas vu.
+- **Claude Code :** connus après sa première réponse, qui les transmet. La période la plus entamée est affichée.
+- **Codex :** lus avec `codex app-server`, à l'ouverture et après chaque réponse.
+- **Ollama :** tokens comptés ici seulement. La jauge compare leur coût à `aiguilleur.ollama.monthlyBudgetUsd` (les crédits du forfait, pas son prix : 60 $ pour Pro à 20 $), remis à zéro au jour `aiguilleur.ollama.resetDay`. Elle utilise `aiguilleur.ollama.prices` (tarifs de décembre 2026, heures pleines) : complète-le si tu changes de modèle, sinon pas de jauge. L'usage fait ailleurs n'est pas vu.
 
 ## Confidentialité
 

@@ -93,15 +93,16 @@ function chips(list) {
   }));
 }
 const short = (n) => (n >= 1e6 ? `${(n / 1e6).toLocaleString('fr', { maximumFractionDigits: 1 })} M` : n >= 1000 ? `${Math.round(n / 1000)} k` : String(n));
-// Compteur de fenêtre de contexte : la place prise au dernier échange.
+// Compteur de fenêtre de contexte : la place prise au dernier échange. Le détail est dans l'infobulle.
 function contextMeter(c, dropped) {
-  const box = $('context'), bar = box.querySelector('i'), label = box.querySelector('span');
+  const box = $('context');
   const pct = c?.size ? Math.min(100, Math.round((c.used / c.size) * 100)) : null;
-  bar.style.width = `${pct ?? 0}%`;
   box.className = pct >= 80 ? 'full' : '';
-  label.textContent = !c ? 'Contexte : —' : pct === null ? `Contexte : ${short(c.used)} jetons (taille inconnue)`
-    : `Contexte : ${short(c.used)} / ${short(c.size)} (${pct < 1 ? '< 1' : pct} %)`;
-  if (dropped) label.textContent += ` · ${dropped} ancien${dropped > 1 ? 's' : ''} message${dropped > 1 ? 's' : ''} non renvoyé${dropped > 1 ? 's' : ''}`;
+  box.textContent = !c ? '' : pct === null ? `Contexte ${short(c.used)}` : `Contexte ${pct < 1 ? '< 1' : pct} %`;
+  box.title = 'Place occupée dans la mémoire de travail du modèle au dernier échange'
+    + (!c ? '' : pct === null ? ` : ${short(c.used)} jetons, taille inconnue` : ` : ${short(c.used)} / ${short(c.size)} jetons`);
+  if (dropped) box.textContent += ` · ${dropped} oublié${dropped > 1 ? 's' : ''}`;
+  if (dropped) box.title += `. ${dropped} ancien${dropped > 1 ? 's' : ''} message${dropped > 1 ? 's' : ''} non renvoyé${dropped > 1 ? 's' : ''}.`;
 }
 const when = (t) => new Date(t).toLocaleString('fr', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 // Le menu ne propose que les IA activées dans les réglages.
@@ -110,18 +111,25 @@ function choices(services) {
   who.replaceChildren(...['', ...services].map((p) => { const o = el('option', '', p ? NAMES[p] : 'Auto'); o.value = p; return o; }));
   who.value = services.includes(current) ? current : '';
 }
+const BRIEF = { claude: 'Claude', antigravity: 'Antigravity', ollama: 'Ollama', codex: 'Codex' };
+// Une ligne pour toutes les IA ; l'infobulle donne le détail.
 function quota(st, services) {
   const q = $('quota'); q.textContent = '';
   for (const p of services) {
     const s = st[p], pct = s.remaining === undefined ? null : Math.round(s.remaining * 100);
     const d = el('div', s.blocked ? 'off' : pct !== null && pct < 20 ? 'low' : ''), m = el('div', 'meter'), i = el('i');
     i.style.width = (pct ?? 0) + '%'; m.append(i);
-    let label = s.blocked ? `Bloqué jusqu’à ${when(s.until)}` : pct !== null ? `${pct} % restant` : 'Quota inconnu';
-    const families = Object.entries(s.models || {}).filter(([, m]) => m.blocked).map(([f]) => f);
-    if (p === 'ollama' && !s.blocked && pct === null && s.tokens) label = `${Math.round(s.tokens / 1000)} k tokens`;
-    if (s.reset && !s.blocked) d.title = `Remise à zéro : ${when(s.reset)}`;
-    if (!s.blocked && families.length) label += ` · ${families.join(', ')} bloqué`;
-    d.append(el('b', '', NAMES[p]), m, el('span', '', label)); q.append(d);
+    let brief = pct !== null ? `${pct} %` : '?', label = pct !== null ? `${pct} % restant` : 'quota inconnu';
+    if (p === 'ollama' && pct !== null) label += ' (estimation : seul l’usage passé par l’Aiguilleur compte)';
+    if (p === 'ollama' && pct === null && s.tokens) { brief = short(s.tokens); label = `${brief} jetons consommés`; }
+    if (s.blocked) { brief = 'bloqué'; label = `bloqué jusqu’à ${when(s.until)}`; }
+    else {
+      const families = Object.entries(s.models || {}).filter(([, m]) => m.blocked).map(([f]) => f);
+      if (families.length) { brief += ' ⚠'; label += `, ${families.join(', ')} bloqué`; }
+      if (s.reset) label += `. Remise à zéro : ${when(s.reset)}`;
+    }
+    d.title = `${NAMES[p]} : ${label}`;
+    d.append(el('b', '', BRIEF[p]), el('span', '', brief), m); q.append(d);
   }
 }
 // La réponse en cours : le texte, puis les actions et les demandes, qui ne sont pas réécrites.
@@ -160,7 +168,7 @@ function permission(m) {
 }
 // Toujours visible : on doit savoir avant d'envoyer si l'IA peut agir.
 const AGENT = {
-  active: (f) => `Agent actif dans « ${f} » : l’IA choisie peut lire et modifier les fichiers.`,
+  active: (f) => `● Agent dans « ${f} »`,
   untrusted: (f) => `Agent inactif : « ${f} » n’est pas un dossier approuvé. Simple chat.`,
   nofolder: () => 'Agent inactif : aucun dossier ouvert. Simple chat.',
   disabled: () => 'Aucune IA activée dans les réglages.',
@@ -168,6 +176,7 @@ const AGENT = {
 function agentLine(a) {
   const line = $('agent');
   line.className = a.state === 'active' ? 'on' : 'off';
+  line.title = a.state === 'active' ? `Agent actif dans « ${a.folder} » : l’IA choisie peut lire et modifier les fichiers.` : '';
   line.replaceChildren(AGENT[a.state](a.folder));
   if (a.state !== 'untrusted') return;
   const b = el('button', 'ghost', 'Approuver ce dossier'); b.type = 'button';
@@ -178,7 +187,15 @@ function intro() {
   const p = log.querySelector('.empty');
   if (p) p.textContent = 'Chaque question part vers le service adapté à sa difficulté et à tes quotas.';
 }
-function setBusy(v) { busy = v; $('send').textContent = v ? 'Arrêter' : 'Envoyer'; retryButton(); }
+function setBusy(v) {
+  busy = v;
+  const send = $('send'); send.textContent = v ? '■' : '↑'; send.title = v ? 'Arrêter' : 'Envoyer'; send.setAttribute('aria-label', send.title);
+  retryButton();
+}
+// La zone de saisie suit la longueur du texte, jusqu'à la limite fixée dans la feuille de style.
+function grow() { input.style.height = 'auto'; input.style.height = `${input.scrollHeight + 2}px`; }
+input.oninput = grow;
+addEventListener('resize', grow);
 
 $('form').onsubmit = (e) => {
   e.preventDefault();
@@ -186,7 +203,7 @@ $('form').onsubmit = (e) => {
   const text = input.value.trim(); if (!text) return;
   add({ role: 'user', text, files });
   vs.postMessage({ type: 'ask', text, forced: $('who').value });
-  input.value = ''; bottom();
+  input.value = ''; grow(); bottom();
 };
 input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) $('form').requestSubmit(); } };
 $('attach').onclick = () => vs.postMessage({ type: 'attach' });
@@ -239,7 +256,7 @@ addEventListener('message', ({ data: m }) => {
   else if (m.type === 'agent-note' && live) live.actions.append(el('div', 'note', m.text));
   else if (m.type === 'text' && live) { live.text += m.text; pending = pending || requestAnimationFrame(draw); }
   else if (m.type === 'done') { live?.box.remove(); live = null; const n = near(); add(m.item); contextMeter(m.item.context, m.item.dropped); retryButton(); if (n) bottom(); }
-  else if (m.type === 'error') { live?.box.remove(); live = null; log.append(el('div', 'error', m.text)); if (m.restore && !input.value) input.value = m.restore.text; bottom(); }
+  else if (m.type === 'error') { live?.box.remove(); live = null; log.append(el('div', 'error', m.text)); if (m.restore && !input.value) { input.value = m.restore.text; grow(); } bottom(); }
   else if (m.type === 'pending') chips(m.files);
   else if (m.type === 'context') contextMeter(m.context);
   else if (m.type === 'quota') {

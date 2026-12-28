@@ -31,6 +31,11 @@ class Quota {
       const u = i.utilization > 1 ? i.utilization / 100 : i.utilization;
       s.windows = { ...s.windows, [i.rateLimitType || 'limite']: { remaining: Math.max(0, 1 - u), reset } };
     }
+    // Hors avertissement, l'usage de chaque période n'est que là, en fraction.
+    for (const [name, w] of Object.entries(i.unifiedWindows || {})) {
+      if (typeof w?.utilization !== 'number') continue;
+      s.windows = { ...s.windows, [name]: { remaining: Math.max(0, 1 - w.utilization), reset: w.resetsAt ? w.resetsAt * 1000 : undefined } };
+    }
     if (i.status === 'rejected' || i.isUsingOverage) this.block('claude', reset, limitFamily(i.rateLimitType));
     this.save();
   }
@@ -51,6 +56,27 @@ class Quota {
     const empty = Object.values(w).filter((x) => x.remaining <= 0);
     if (empty.length) this.block('antigravity', Math.max(...empty.map((x) => x.reset || 0)));
     else if (Object.keys(w).length) delete s.blockedUntil;
+    this.save();
+    return true;
+  }
+
+  // Réponse de « account/rateLimits/read » : une ou deux périodes, en pourcentage utilisé.
+  fromCodex(doc) {
+    const w = {};
+    for (const b of [doc?.rateLimits?.primary, doc?.rateLimits?.secondary]) {
+      if (typeof b?.usedPercent !== 'number') continue;
+      const min = b.windowDurationMins;
+      const name = !min ? 'limite' : min >= 1440 ? `${Math.round(min / 1440)}d` : `${Math.round(min / 60)}h`;
+      w[name] = { remaining: Math.max(0, 1 - b.usedPercent / 100), reset: b.resetsAt ? b.resetsAt * 1000 : undefined };
+    }
+    if (!Object.keys(w).length) return false;
+    const s = this.s('codex');
+    s.windows = w;
+    // Un blocage ne se lève que sur l'accord du service, pas sur les pourcentages.
+    const empty = Object.values(w).filter((x) => x.remaining <= 0);
+    if (doc.ordinaryUsageAllowed === false || (empty.length && doc.ordinaryUsageAllowed !== true)) {
+      this.block('codex', Math.max(0, ...(empty.length ? empty : Object.values(w)).map((x) => x.reset || 0)));
+    } else if (doc.ordinaryUsageAllowed === true) delete s.blockedUntil;
     this.save();
     return true;
   }
@@ -104,7 +130,7 @@ class Quota {
     }
     const sp = this.ollamaSpend(cfg.prices, cfg.resetDay);
     Object.assign(out.ollama, { tokens: sp.total });
-    if (sp.total && sp.complete && cfg.budget > 0) Object.assign(out.ollama, { usd: sp.usd, remaining: Math.max(0, 1 - sp.usd / cfg.budget) });
+    if (sp.complete && cfg.budget > 0) Object.assign(out.ollama, { usd: sp.usd, remaining: Math.max(0, 1 - sp.usd / cfg.budget) });
     return out;
   }
 }

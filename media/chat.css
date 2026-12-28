@@ -1,11 +1,12 @@
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;padding:0;height:100vh;display:flex;flex-direction:column;font:var(--vscode-font-size)/1.5 var(--vscode-font-family);color:var(--vscode-foreground)}
-#quota{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:10px;padding:8px 12px;border-bottom:1px solid var(--vscode-panel-border);font-size:11px}
-#quota b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#quota span{color:var(--vscode-descriptionForeground)}
-.meter{height:3px;margin:3px 0;background:var(--vscode-panel-border)}.meter i{display:block;height:100%;background:var(--vscode-charts-green)}
-.low .meter i{background:var(--vscode-charts-orange)}.off .meter i{background:var(--vscode-charts-red);width:100%!important}
-#log{flex:1;overflow-y:auto;padding:12px}
+#quota{display:flex;flex-wrap:wrap;gap:2px 10px;padding:4px 12px;border-bottom:1px solid var(--vscode-panel-border);font-size:11px}
+#quota>div{flex:1 0 auto}
+#quota b{font-weight:600}
+#quota span{color:var(--vscode-descriptionForeground);margin-left:4px}
+.meter{height:2px;margin-top:1px;background:var(--vscode-panel-border)}.meter i{display:block;height:100%;background:var(--vscode-charts-green)}
+.low .meter i{background:var(--vscode-charts-orange)}.off .meter i{background:var(--vscode-charts-red);width:100%!important}.off span{color:var(--vscode-errorForeground)!important}
+#log{flex:1;min-height:0;overflow-y:auto;padding:12px}
 .empty{color:var(--vscode-descriptionForeground)}
 .user{border:1px solid var(--vscode-panel-border);white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 10px;margin:0 0 12px 24px;background:var(--vscode-input-background);border-radius:4px}
 .user small{display:block;color:var(--vscode-descriptionForeground)}
@@ -17,21 +18,23 @@ code{font-family:var(--vscode-editor-font-family);font-size:.95em;background:var
 .meta{font-size:11px;color:var(--vscode-descriptionForeground);margin-bottom:6px}.meta strong{color:var(--vscode-foreground)}
 .note{font-size:11px;color:var(--vscode-editorWarning-foreground);margin-bottom:6px;white-space:pre-wrap}
 .error{color:var(--vscode-errorForeground);white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:12px}
-form{padding:10px 12px;border-top:1px solid var(--vscode-panel-border)}
-textarea{width:100%;resize:vertical;min-height:60px;font:inherit;padding:6px 8px;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,var(--vscode-panel-border));border-radius:3px}
+form{padding:6px 12px 4px;border-top:1px solid var(--vscode-panel-border)}
+textarea{display:block;width:100%;resize:none;min-height:64px;max-height:45vh;font:inherit;padding:6px 8px;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,var(--vscode-panel-border));border-radius:3px}
 :focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:0}
-.bar{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}#send{margin-left:auto}
+.bar{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.icon{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:28px;padding:2px 6px;font-size:11px}
+#send{margin-left:auto;font-size:14px}
 button,select{font:inherit;padding:4px 10px;border-radius:3px;border:1px solid transparent;cursor:pointer;color:var(--vscode-button-foreground);background:var(--vscode-button-background)}
 button:hover{background:var(--vscode-button-hoverBackground)}
 select{color:var(--vscode-dropdown-foreground);background:var(--vscode-dropdown-background);border-color:var(--vscode-dropdown-border);padding:4px}
 .ghost{color:var(--vscode-foreground);background:transparent;border-color:var(--vscode-panel-border)}.ghost:hover{background:var(--vscode-toolbar-hoverBackground)}
 .code button,.bot>.ghost{font-size:11px;padding:1px 8px}
-#chips{display:flex;flex-wrap:wrap;gap:4px;font-size:11px;margin-bottom:6px}
+#chips{display:flex;flex-wrap:wrap;gap:4px;font-size:11px;margin-bottom:4px}
 .chip{display:inline-flex;align-items:center;gap:4px;padding:1px 2px 1px 8px;border:1px solid var(--vscode-panel-border);border-radius:10px;max-width:100%;overflow-wrap:anywhere}
 .chip button{padding:0 6px;border:0;font-size:13px}
-.bar select{flex:1 1 auto;min-width:0;font-size:11px}
-#context{margin-top:8px;font-size:11px;color:var(--vscode-descriptionForeground)}
-#context.full{color:var(--vscode-editorWarning-foreground)}#context.full .meter i{background:var(--vscode-charts-orange)}
+.bar select{padding:2px;flex:1 1 64px;min-width:0;font-size:11px}
+#foot{display:flex;gap:8px;align-items:baseline;margin-top:3px;font-size:11px;color:var(--vscode-descriptionForeground)}
+#context{margin-left:auto;white-space:nowrap}#context.full{color:var(--vscode-editorWarning-foreground)}
 button:disabled,select:disabled{opacity:.5;cursor:default}
 body.drag{outline:2px dashed var(--vscode-focusBorder);outline-offset:-4px}
 .tool{font:11px var(--vscode-editor-font-family);color:var(--vscode-descriptionForeground);white-space:pre-wrap;overflow-wrap:anywhere}
@@ -39,5 +42,6 @@ body.drag{outline:2px dashed var(--vscode-focusBorder);outline-offset:-4px}
 .ask{border:1px solid var(--vscode-editorWarning-foreground);border-radius:4px;padding:8px 10px;margin:8px 0}
 .ask pre{max-height:220px;overflow:auto;margin:6px 0;padding:8px;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--vscode-editor-font-family);background:var(--vscode-textCodeBlock-background)}
 .ask .bar{justify-content:flex-end}.outside{color:var(--vscode-errorForeground);font-weight:600}
-#agent:not(:empty){font-size:11px;padding:5px 12px;border-bottom:1px solid var(--vscode-panel-border);color:var(--vscode-descriptionForeground)}
+#agent{min-width:0}
+#agent.on{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #agent.off{color:var(--vscode-editorWarning-foreground)}#agent button{font-size:11px;padding:1px 8px;margin-left:8px}

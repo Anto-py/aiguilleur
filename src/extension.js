@@ -120,13 +120,15 @@ class Chat {
     view.webview.html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="${uri('chat.css')}"></head><body>
-<div id="quota" aria-label="Quotas"></div><div id="agent" aria-live="polite"></div><main id="log" aria-live="polite"></main>
-<form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser pour joindre un fichier)" aria-label="Question"></textarea>
-<div class="bar"><select id="who" aria-label="Service"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
-<select id="effort" aria-label="Réflexion" title="Niveau de réflexion, à partir de la prochaine question"><option value="auto">Réflexion : auto</option><option value="low">Réflexion : légère</option><option value="medium">Réflexion : moyenne</option><option value="high">Réflexion : forte</option><option value="xhigh">Réflexion : très forte</option><option value="max">Réflexion : maximale</option></select>
-<select id="level" aria-label="Permissions" title="Ce que l’agent fait sans demander"><option value="equilibre">Permissions : équilibré</option><option value="prudent">Permissions : prudent</option><option value="libre">Permissions : libre (filtré)</option></select></div>
-<div class="bar"><button type="button" id="pick" class="ghost" title="Choisir des fichiers sur l’ordinateur">Joindre un fichier</button><button type="button" id="attach" class="ghost" title="Joindre la sélection, ou le fichier ouvert">Joindre le code</button><button id="send" type="submit">Envoyer</button></div>
-<div id="context" title="Place occupée dans la mémoire de travail du modèle au dernier échange"><div class="meter"><i></i></div><span>Contexte : —</span></div></form>
+<div id="quota" aria-label="Quotas"></div><main id="log" aria-live="polite"></main>
+<form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser un fichier)" aria-label="Question"></textarea>
+<div class="bar"><select id="who" aria-label="Service" title="IA qui répond"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
+<select id="effort" aria-label="Réflexion" title="Niveau de réflexion, à partir de la prochaine question"><option value="auto">Réfl. auto</option><option value="low">Réfl. légère</option><option value="medium">Réfl. moyenne</option><option value="high">Réfl. forte</option><option value="xhigh">Réfl. très forte</option><option value="max">Réfl. maximale</option></select>
+<select id="level" aria-label="Permissions" title="Permissions : ce que l’agent fait sans demander"><option value="equilibre">Équilibré</option><option value="prudent">Prudent</option><option value="libre">Libre (filtré)</option></select>
+<button type="button" id="pick" class="ghost icon" title="Joindre un fichier de l’ordinateur" aria-label="Joindre un fichier"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M12.5 7.5 8 12a3 3 0 0 1-4.2-4.2l5-5a2 2 0 0 1 2.8 2.8l-5 5a1 1 0 0 1-1.4-1.4L9.5 5"/></svg></button>
+<button type="button" id="attach" class="ghost icon" title="Joindre la sélection, ou le fichier ouvert" aria-label="Joindre le code">&lt;/&gt;</button>
+<button id="send" type="submit" class="icon" title="Envoyer" aria-label="Envoyer">↑</button></div>
+<div id="foot"><div id="agent" aria-live="polite"></div><div id="context" title="Place occupée dans la mémoire de travail du modèle au dernier échange"></div></div></form>
 <script nonce="${nonce}" src="${uri('chat.js')}"></script></body></html>`;
     view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.post({ type: 'error', text: e.message })));
     view.onDidDispose(() => { this.view = undefined; this.denyAll(); });
@@ -299,6 +301,9 @@ class Chat {
     const c = cfg();
     if (c.enabled.antigravity) {
       try { await this.prepare(); this.quota.fromAntigravity(await P.antigravityUsage(c.agyPath, this.cwd), c.agyModel); } catch { /* agy absent ou trop ancien */ }
+    }
+    if (c.enabled.codex) {
+      try { await this.prepare(); this.quota.fromCodex(await A.codexUsage({ cmd: c.codexPath, root: this.cwd, home: path.join(this.store, 'codex-quota') })); } catch { /* codex absent, trop ancien ou non connecté */ }
     }
     this.sendQuota();
   }

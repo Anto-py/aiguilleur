@@ -39,6 +39,33 @@ test("Claude : l'usage annoncé devient un reste, en pourcentage ou en fraction"
   assert.equal(q.status(cfg).claude.remaining, 0.5);
 });
 
+test('Claude : l’usage des périodes est lu sans avertissement, la plus basse est affichée', () => {
+  const q = new Quota(store()), later = Math.floor(Date.now() / 1000) + 3600;
+  // Forme relevée sur un appel réel du 2026-12-28.
+  q.fromClaude({ status: 'allowed', resetsAt: later, rateLimitType: 'five_hour', isUsingOverage: false,
+    unifiedWindows: { five_hour: { utilization: 0.4, resetsAt: later, status: 'allowed' }, seven_day: { utilization: 0.49, resetsAt: later, status: 'allowed' } } });
+  const s = q.status(cfg).claude;
+  assert.equal(s.remaining, 0.51);
+  assert.equal(s.window, 'seven_day');
+  assert.equal(s.blocked, false);
+});
+
+test('Codex : le pourcentage utilisé devient un reste, et seul le service lève un blocage', () => {
+  const q = new Quota(store()), later = Math.floor(Date.now() / 1000) + 3600;
+  const doc = (usedPercent, ordinaryUsageAllowed) => ({ ordinaryUsageAllowed,
+    rateLimits: { primary: { usedPercent, windowDurationMins: 43200, resetsAt: later }, secondary: null } });
+  assert.equal(q.fromCodex(doc(4, true)), true);
+  assert.equal(q.status(cfg).codex.remaining, 0.96);
+  assert.equal(q.status(cfg).codex.window, '30d');
+  q.fromCodex(doc(100, false));
+  assert.equal(q.status(cfg).codex.blocked, true);
+  q.fromCodex(doc(10, null));
+  assert.equal(q.status(cfg).codex.blocked, true);
+  q.fromCodex(doc(10, true));
+  assert.equal(q.status(cfg).codex.blocked, false);
+  assert.equal(q.fromCodex({}), false);
+});
+
 test('Claude : un refus ou un usage payant bloque le service', () => {
   for (const info of [{ status: 'rejected' }, { isUsingOverage: true }]) {
     const q = new Quota(store());
@@ -101,4 +128,9 @@ test('l’usure du quota Opus ne compte pas pour les autres modèles', () => {
   const s = q.status(cfg).claude;
   assert.equal(s.remaining, undefined);
   assert.ok(s.models.opus.remaining < 0.1);
+});
+
+test('Ollama : une période neuve affiche un forfait plein, pas un quota inconnu', () => {
+  assert.equal(new Quota(store()).status(cfg).ollama.remaining, 1);
+  assert.equal(new Quota(store()).status({ ...cfg, budget: 0 }).ollama.remaining, undefined);
 });
