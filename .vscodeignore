@@ -1,0 +1,13 @@
+# Moteurs embarqués (700 Mo) : l'extension lance le claude installé. Codex n'est pas branché.
+node_modules/@anthropic-ai/claude-agent-sdk-*/**
+node_modules/@openai/**
+# Développement et pilotage
+test/**
+AGENTS.md
+CLAUDE.md
+SPECS.md
+PLAN.md
+JOURNAL.md
+.gitignore
+.claude/**
+*.vsix

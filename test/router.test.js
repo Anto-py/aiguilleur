@@ -28,21 +28,21 @@ test('une courte relance garde le niveau précédent, sauf si elle est courante'
   assert.equal(classify('merci', { previousTier: 'difficile' }).tier, 'simple');
 });
 
-test("l'ordre par défaut suit le niveau, sans Codex tant qu'il n'est pas branché", () => {
-  assert.deepEqual(providers(plan('simple')), ['ollama', 'antigravity', 'claude']);
-  assert.deepEqual(providers(plan('moyenne')), ['antigravity', 'claude', 'ollama']);
-  assert.deepEqual(providers(plan('difficile')), ['claude', 'antigravity', 'claude']);
+test("l'ordre par défaut suit le niveau", () => {
+  assert.deepEqual(providers(plan('simple')), ['ollama', 'antigravity', 'codex', 'claude']);
+  assert.deepEqual(providers(plan('moyenne')), ['antigravity', 'codex', 'ollama', 'claude']);
+  assert.deepEqual(providers(plan('difficile')), ['claude', 'codex', 'antigravity', 'claude']);
 });
 
 test("un service bloqué n'est pas essayé, et c'est signalé", () => {
   const p = plan('difficile', { claude: { blocked: true } });
-  assert.deepEqual(providers(p), ['antigravity']);
+  assert.deepEqual(providers(p), ['codex', 'antigravity']);
   assert.deepEqual(p.notes, ['claude (opus) : limite atteinte']);
 });
 
 test('un quota presque épuisé passe en dernier', () => {
   const p = plan('difficile', { claude: { remaining: 0.05 } }, 0.1);
-  assert.deepEqual(providers(p), ['antigravity', 'claude', 'claude']);
+  assert.deepEqual(providers(p), ['codex', 'antigravity', 'claude', 'claude']);
   assert.deepEqual(p.notes, ['claude (opus) : quota presque épuisé']);
 });
 
@@ -59,13 +59,13 @@ test('une IA désactivée disparaît de tous les niveaux, même placée en tête
 });
 
 test('les doublons et les noms inconnus sont ignorés ; une liste vide ne donne rien', () => {
-  assert.deepEqual(candidates('simple', { order: { simple: ['claude', 'claude', 'inconnu', 'codex'] } }), [{ provider: 'claude', model: undefined }]);
+  assert.deepEqual(candidates('simple', { order: { simple: ['claude', 'claude', 'inconnu'] } }), [{ provider: 'claude', model: undefined }]);
   assert.deepEqual(candidates('simple', { order: { simple: [] } }), []);
 });
 
 test('tous les services bloqués : aucun essai', () => {
   const off = { blocked: true };
-  assert.deepEqual(plan('simple', { claude: off, antigravity: off, ollama: off }).steps, []);
+  assert.deepEqual(plan('simple', { claude: off, antigravity: off, codex: off, ollama: off }).steps, []);
 });
 
 test('relancer monte d’un niveau sans dépasser « difficile »', () => {
@@ -87,9 +87,9 @@ test("préparer une séquence de cours n'est pas une tâche simple", { todo: tru
 const entries = (p) => p.steps.map((s) => (s.model ? `${s.provider}:${s.model}` : s.provider));
 
 test('l’ordre de départ donne un modèle par niveau', () => {
-  assert.deepEqual(entries(plan('simple')), ['ollama:inkling-2-small', 'antigravity:gemini-4-neon-low', 'claude:haiku']);
-  assert.deepEqual(entries(plan('moyenne')), ['antigravity:gemini-4-neon-medium', 'claude:sonnet', 'ollama']);
-  assert.deepEqual(entries(plan('difficile')), ['claude:opus', 'antigravity:gemini-4-neon-high', 'claude:sonnet']);
+  assert.deepEqual(entries(plan('simple')), ['ollama:inkling-2-small', 'antigravity:gemini-4-neon-low', 'codex', 'claude:haiku']);
+  assert.deepEqual(entries(plan('moyenne')), ['antigravity:gemini-4-neon-medium', 'codex', 'ollama', 'claude:sonnet']);
+  assert.deepEqual(entries(plan('difficile')), ['claude:opus', 'codex', 'antigravity:gemini-4-neon-high', 'claude:sonnet']);
 });
 
 test('un nom Ollama garde ses « : »', () => {
@@ -104,5 +104,5 @@ test('les modèles Claude d’Antigravity sont écartés', () => {
 
 test('Opus bloqué : Sonnet reste essayé', () => {
   const p = plan('difficile', { claude: { models: { opus: { blocked: true } } } });
-  assert.deepEqual(entries(p), ['antigravity:gemini-4-neon-high', 'claude:sonnet']);
+  assert.deepEqual(entries(p), ['codex', 'antigravity:gemini-4-neon-high', 'claude:sonnet']);
 });

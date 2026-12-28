@@ -2,6 +2,8 @@
 const vscode = require('vscode');
 const crypto = require('crypto');
 const path = require('path');
+const { fileURLToPath } = require('url');
+const F = require('./pieces');
 const P = require('./providers');
 const A = require('./agent');
 const { editedPaths, insideProject } = require('./policy');
@@ -11,16 +13,21 @@ const { USABLE, TIERS, excluded } = require('./router');
 const { composeOrder } = require('./compose');
 
 const KEY = 'aiguilleur.ollamaKey';
+const EFFORTS = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
+// Les seuls réglages que le panneau peut changer, avec leurs valeurs permises.
+const PANEL = { effort: ['reasoning', EFFORTS], level: ['agent.level', ['equilibre', 'prudent', 'libre']] };
 const cfg = () => {
   const c = vscode.workspace.getConfiguration('aiguilleur');
   return {
     claudePath: c.get('claude.path'), claudeModel: c.get('claude.model'),
     agyPath: c.get('antigravity.path'), agyModel: c.get('antigravity.model'),
+    codexPath: c.get('codex.path') || 'codex',
     small: c.get('ollama.smallModel'), large: c.get('ollama.largeModel'),
     budget: c.get('ollama.monthlyBudgetUsd'), resetDay: c.get('ollama.resetDay'), prices: c.get('ollama.prices') || {},
     decisionMode: c.get('decision.mode'), decisionModel: c.get('decision.model'),
     reserve: c.get('reservePercent') / 100, timeoutMs: c.get('timeoutSeconds') * 1000,
-    level: c.get('agent.level') === 'prudent' ? 'prudent' : 'equilibre',
+    level: PANEL.level[1].includes(c.get('agent.level')) ? c.get('agent.level') : 'equilibre',
+    effort: EFFORTS.includes(c.get('reasoning')) && c.get('reasoning') !== 'auto' ? c.get('reasoning') : undefined,
     enabled: Object.fromEntries(USABLE.map((p) => [p, c.get(`${p}.enabled`) !== false])),
     order: Object.fromEntries(TIERS.map((t) => [t, c.get(`order.${t}`)])),
   };
@@ -37,7 +44,7 @@ const projectRoot = () => (vscode.workspace.isTrusted === false ? undefined : fo
 // Ce que le chat affiche : l'agent est-il actif, et sinon pourquoi.
 function agentState(c) {
   const dir = folder();
-  if (!c.enabled.claude) return { state: 'disabled' };
+  if (!Object.values(c.enabled).some(Boolean)) return { state: 'disabled' };
   if (!dir) return { state: 'nofolder' };
   return { state: vscode.workspace.isTrusted === false ? 'untrusted' : 'active', folder: path.basename(dir) };
 }
@@ -58,12 +65,39 @@ class Chat {
     this.ctx = ctx;
     this.quota = new Quota(ctx.globalState);
     this.items = ctx.workspaceState.get('chat') || [];
-    this.cwd = path.join(ctx.globalStorageUri.fsPath, 'vide');
+    this.store = ctx.globalStorageUri.fsPath;
+    this.cwd = path.join(this.store, 'vide');
     this.asks = new Map();
     this.askId = 0;
+    this.pieces = path.join((ctx.storageUri || ctx.globalStorageUri).fsPath, 'pieces');
+    this.pending = []; // pièces jointes à la prochaine question
   }
-  askUser(call, root) {
-    const id = ++this.askId, payload = { type: 'permission', id, ...describe(call, root) };
+  postPending() { this.post({ type: 'pending', files: this.pending.map(({ id, name, kind }) => ({ id, name, kind })) }); }
+  addPiece(make) {
+    try {
+      if (this.pending.length >= F.LIMITS.count) throw new Error(`Pas plus de ${F.LIMITS.count} pièces par question.`);
+      this.pending.push(make());
+    } catch (e) { this.post({ type: 'error', text: e.code === 'ENOENT' ? 'Fichier introuvable.' : e.message }); }
+    this.postPending();
+  }
+  addSources(sources) { for (const s of sources) this.addPiece(() => F.makePiece(s, { dir: this.pieces, root: folder() })); }
+  detach(id) {
+    F.discard(this.pending.filter((p) => p.id === id), this.pieces);
+    this.pending = this.pending.filter((p) => p.id !== id);
+    this.postPending();
+  }
+  async pick() {
+    const uris = await vscode.window.showOpenDialog({ canSelectMany: true, canSelectFiles: true, canSelectFolders: false, openLabel: 'Joindre' });
+    this.addSources((uris || []).filter((u) => u.scheme === 'file').map((u) => ({ path: u.fsPath })));
+  }
+  async set(key, value) {
+    const allowed = Object.hasOwn(PANEL, key) ? PANEL[key] : undefined;
+    if (!allowed?.[1].includes(value)) return;
+    await vscode.workspace.getConfiguration('aiguilleur').update(allowed[0], value, vscode.ConfigurationTarget.Global);
+    this.sendQuota();
+  }
+  askUser(call, root, provider) {
+    const id = ++this.askId, payload = { type: 'permission', id, provider, ...describe(call, root) };
     return new Promise((resolve) => { this.asks.set(id, { resolve, payload }); this.post(payload); });
   }
   reply(id, ok) { const ask = this.asks.get(id); if (ask) { this.asks.delete(id); ask.resolve(ok === true); } }
@@ -81,9 +115,12 @@ class Chat {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="${uri('chat.css')}"></head><body>
 <div id="quota" aria-label="Quotas"></div><div id="agent" aria-live="polite"></div><main id="log" aria-live="polite"></main>
-<form id="form"><div id="chip" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question…" aria-label="Question"></textarea>
-<div class="bar"><select id="who" aria-label="Service"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="claude">Claude Code</option></select>
-<button type="button" id="attach" class="ghost" title="Joindre la sélection, ou le fichier ouvert">Joindre le code</button><button id="send" type="submit">Envoyer</button></div></form>
+<form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser pour joindre un fichier)" aria-label="Question"></textarea>
+<div class="bar"><select id="who" aria-label="Service"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
+<select id="effort" aria-label="Réflexion" title="Niveau de réflexion, à partir de la prochaine question"><option value="auto">Réflexion : auto</option><option value="low">Réflexion : légère</option><option value="medium">Réflexion : moyenne</option><option value="high">Réflexion : forte</option><option value="xhigh">Réflexion : très forte</option><option value="max">Réflexion : maximale</option></select>
+<select id="level" aria-label="Permissions" title="Ce que l’agent fait sans demander"><option value="equilibre">Permissions : équilibré</option><option value="prudent">Permissions : prudent</option><option value="libre">Permissions : libre (filtré)</option></select></div>
+<div class="bar"><button type="button" id="pick" class="ghost" title="Choisir des fichiers sur l’ordinateur">Joindre un fichier</button><button type="button" id="attach" class="ghost" title="Joindre la sélection, ou le fichier ouvert">Joindre le code</button><button id="send" type="submit">Envoyer</button></div>
+<div id="context" title="Place occupée dans la mémoire de travail du modèle au dernier échange"><div class="meter"><i></i></div><span>Contexte : —</span></div></form>
 <script nonce="${nonce}" src="${uri('chat.js')}"></script></body></html>`;
     view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.post({ type: 'error', text: e.message })));
     view.onDidDispose(() => { this.view = undefined; this.denyAll(); });
@@ -93,7 +130,7 @@ class Chat {
     if (m.type === 'ready') {
       this.post({ type: 'load', items: this.items, busy: !!this.abort });
       for (const { payload } of this.asks.values()) this.post(payload);
-      this.sendQuota(); this.refresh();
+      this.postPending(); this.sendQuota(); this.refresh();
     }
     else if (m.type === 'permission-answer') this.reply(m.id, m.ok);
     else if (m.type === 'trust') await vscode.commands.executeCommand('workbench.trust.manage');
@@ -101,21 +138,30 @@ class Chat {
     else if (m.type === 'retry') await this.retry();
     else if (m.type === 'stop') this.abort?.abort();
     else if (m.type === 'attach') this.attach();
+    else if (m.type === 'pick') await this.pick();
+    else if (m.type === 'drop-uris') this.addSources(m.uris.filter((u) => String(u).startsWith('file:')).map((u) => ({ path: fileURLToPath(u) })));
+    else if (m.type === 'drop') this.addSources(m.files.map((f) => ({ name: String(f.name), data: Buffer.from(String(f.data), 'base64') })));
+    else if (m.type === 'detach') this.detach(m.id);
+    else if (m.type === 'set') await this.set(m.key, m.value);
     else if (m.type === 'copy') await vscode.env.clipboard.writeText(String(m.text));
   }
 
   attach() {
     const ed = vscode.window.activeTextEditor || vscode.window.visibleTextEditors[0];
-    if (!ed) return this.post({ type: 'attached', error: 'Aucun fichier ouvert.' });
+    const error = (text) => this.post({ type: 'error', text });
+    if (!ed) return error('Aucun fichier ouvert.');
     const sel = !ed.selection.isEmpty;
     const code = ed.document.getText(sel ? ed.selection : undefined);
-    if (code.length > 50000) return this.post({ type: 'attached', error: 'Trop long (50 000 caractères au plus). Sélectionne un extrait.' });
-    this.post({ type: 'attached', name: path.basename(ed.document.fileName) + (sel ? ' (sélection)' : ''), lang: ed.document.languageId, code });
+    if (code.length > F.LIMITS.textChars) return error('Trop long (50 000 caractères au plus). Sélectionne un extrait.');
+    this.addPiece(() => ({ id: F.newId(), kind: 'text', name: path.basename(ed.document.fileName) + (sel ? ' (sélection)' : ''), lang: ed.document.languageId, code }));
   }
 
-  async ask({ text, file, forced }) {
+  async ask({ text, forced }) {
     if (this.abort || !String(text).trim()) return;
-    this.items.push({ role: 'user', text, file });
+    const files = this.pending;
+    this.pending = [];
+    this.postPending();
+    this.items.push({ role: 'user', text, files });
     await this.run({ forced });
   }
   async retry() {
@@ -135,26 +181,35 @@ class Chat {
     const user = this.items[this.items.length - 1];
     const prev = this.items.slice(0, -1).reverse().find((i) => i.role === 'assistant');
     const prevUser = this.items.slice(0, -1).reverse().find((i) => i.role === 'user');
-    const messages = this.items.map((i) => ({ role: i.role, content: i.file ? `${i.text}\n\nFichier ${i.file.name} :\n\`\`\`${i.file.lang}\n${i.file.code}\n\`\`\``
-      : i.changed?.length ? `${i.text}\n\n[Fichiers modifiés par l'agent : ${i.changed.join(', ')}]` : i.text }));
+    const messages = this.items.map((i) => {
+      const files = F.piecesOf(i);
+      const content = [i.text, ...files.map(F.describePiece), ...(i.changed?.length ? [`[Fichiers modifiés par l'agent : ${i.changed.join(', ')}]`] : [])].join('\n\n');
+      return { role: i.role, content, media: F.mediaOf(files) };
+    });
+    const texts = F.piecesOf(user).filter((f) => f.kind === 'text');
+    const chars = texts.reduce((n, f) => n + f.code.length, 0);
+    const attached = chars ? { lang: texts[0].lang, code: { length: chars } } : undefined;
     try {
       await this.prepare();
       const status = this.quota.status(c);
       // Le modèle de décision tourne sur Ollama : désactiver Ollama le coupe aussi.
       const decide = c.decisionMode === 'modele' && c.enabled.ollama && !status.ollama.blocked ? async () => {
-        const d = await P.decideTier({ text: user.text, attached: user.file, previousQuestion: prevUser?.text, previousTier: prev?.tier,
+        const d = await P.decideTier({ text: user.text, attached, previousQuestion: prevUser?.text, previousTier: prev?.tier,
           model: c.decisionModel, key: await this.ctx.secrets.get(KEY), signal: abort.signal });
         this.quota.addOllama(c.decisionModel, d.usage, c.resetDay);
         return d;
       } : undefined;
+      if (F.piecesOf(user).some((f) => f.kind === 'other') && (!projectRoot() || !c.enabled.claude)) {
+        throw new Error('Ce type de fichier (ou un texte de plus de 50 000 caractères) demande l’agent : ouvre un dossier approuvé, avec Claude Code activé.');
+      }
       const r = await answer({ decide,
-        messages, text: user.text, attachedChars: user.file?.code.length || 0, previousTier: prev?.tier,
+        messages, text: user.text, attachedChars: chars, previousTier: prev?.tier,
         forced: forced || undefined, minTier, status, reserve: c.reserve, order: c.order, enabled: c.enabled,
         emit: (e) => this.post(e),
         onLimit: (p, at, fam) => this.quota.block(p, at ? at * 1000 : undefined, fam),
         ask: (step, msgs, onText) => this.call(step, msgs, onText, c, abort.signal),
       });
-      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: r.notes, fallback: r.fallback, agent: r.agent, acted: r.acted, changed: r.changed };
+      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: r.notes, fallback: r.fallback, agent: r.agent, acted: r.acted, changed: r.changed, context: r.context, dropped: r.dropped };
       this.items.push(item);
       this.post({ type: 'done', item });
     } catch (e) {
@@ -168,7 +223,9 @@ class Chat {
       } else {
         this.items.pop(); // la question revient dans le champ de saisie
         this.post({ type: 'load', items: this.items });
-        this.post({ type: 'error', text: e.kind === 'cancel' ? 'Arrêté.' : e.message, restore: user });
+        this.pending = [...F.piecesOf(user), ...this.pending];
+        this.postPending();
+        this.post({ type: 'error', text: e.kind === 'cancel' ? 'Arrêté.' : e.message, restore: { text: user.text } });
       }
     } finally {
       this.denyAll();
@@ -181,29 +238,40 @@ class Chat {
   }
 
   async call(step, messages, onText, c, signal) {
-    const base = { messages, onText, signal, cwd: this.cwd, timeoutMs: c.timeoutMs };
+    const base = { messages, onText, signal, cwd: this.cwd, timeoutMs: c.timeoutMs, effort: c.effort };
     let r;
+    // Dans un dossier approuvé, chaque IA agit ; sinon, elle ne fait que répondre.
+    const root = projectRoot();
+    const agent = { root, level: c.level,
+      onTool: (tool) => this.post({ type: 'tool', ...tool }),
+      onNote: (text) => this.post({ type: 'agent-note', text }),
+      onContext: (context) => this.post({ type: 'context', context }),
+      onPermission: (call) => this.askUser(call, root, step.provider) };
     if (step.provider === 'claude') {
       let overage = false;
       const onQuota = (i) => {
         this.quota.fromClaude(i);
         if (i.isUsingOverage && !overage) { overage = true; vscode.window.showWarningMessage('Aiguilleur : Claude puise dans ton usage supplémentaire payant. Le mode Auto l’évite jusqu’à la remise à zéro.'); }
       };
-      const claude = { ...base, cmd: c.claudePath, model: step.model || c.claudeModel, onQuota };
-      const root = projectRoot();
-      r = root ? await A.askClaudeAgent({ ...claude, root, level: c.level,
-        onTool: (tool) => this.post({ type: 'tool', ...tool }),
-        onNote: (text) => this.post({ type: 'agent-note', text }),
-        onPermission: (call) => this.askUser(call, root),
-      }) : await P.askClaude(claude);
+      const claude = { ...base, cmd: c.claudePath, model: step.model || c.claudeModel, onQuota, media: F.loadMedia(messages.flatMap((m) => m.media || [])) };
+      // Les fichiers que l'agent doit ouvrir lui-même : leur copie est lisible sans demande.
+      const extraDirs = this.items.flatMap(F.piecesOf).filter((f) => f.kind === 'other' && f.path.startsWith(this.pieces + path.sep)).map((f) => path.dirname(f.path));
+      r = root ? await A.askClaudeAgent({ ...claude, ...agent, extraDirs }) : await P.askClaude(claude);
       if (overage) return r;
     } else if (step.provider === 'antigravity') {
-      const model = step.model || c.agyModel;
-      r = await P.askAntigravity({ ...base, cmd: c.agyPath, model: excluded('antigravity', model) ? '' : model });
-    }
-    else {
-      r = await P.askOllama({ ...base, model: step.model || (step.size === 'small' ? c.small : c.large), key: await this.ctx.secrets.get(KEY) });
-      this.quota.addOllama(r.model, r.usage, c.resetDay);
+      const chosen = step.model || c.agyModel;
+      const agy = { ...base, cmd: c.agyPath, model: excluded('antigravity', chosen) ? '' : chosen };
+      r = root ? await A.askAntigravityAgent({ ...agy, ...agent, home: path.join(this.store, 'antigravity') }) : await P.askAntigravity(agy);
+    } else if (step.provider === 'codex') {
+      const codex = { ...base, cmd: c.codexPath, model: step.model, home: path.join(this.store, 'codex') };
+      r = await A.askCodexAgent(root ? { ...codex, ...agent }
+        : { ...codex, root: this.cwd, level: 'chat', system: P.SYSTEM, onPermission: async () => false });
+    } else {
+      const ollama = { ...base, model: step.model || (step.size === 'small' ? c.small : c.large), key: await this.ctx.secrets.get(KEY) };
+      r = root ? await A.askOllamaAgent({ ...ollama, ...agent, cmd: c.claudePath, configDir: path.join(this.store, 'ollama') }) : await P.askOllama(ollama);
+      if (r.usage) this.quota.addOllama(r.model, r.usage, c.resetDay);
+      // La taille annoncée par le programme de Claude ne vaut pas pour ces modèles.
+      if (r.context) r.context.size = await P.ollamaContextSize(r.model);
     }
     this.quota.unblock(step.provider, step.model);
     return r;
@@ -218,9 +286,15 @@ class Chat {
   }
   sendQuota() {
     const c = cfg();
-    this.post({ type: 'quota', status: this.quota.status(c), services: USABLE.filter((p) => c.enabled[p]), agent: agentState(c) });
+    this.post({ type: 'quota', status: this.quota.status(c), services: USABLE.filter((p) => c.enabled[p]), agent: agentState(c), settings: { effort: c.effort || 'auto', level: c.level } });
   }
-  newChat() { this.abort?.abort(); this.denyAll(); this.items = []; this.ctx.workspaceState.update('chat', []); this.post({ type: 'load', items: [] }); }
+  newChat() {
+    this.abort?.abort(); this.denyAll();
+    F.discard([...this.items.flatMap(F.piecesOf), ...this.pending], this.pieces);
+    this.items = []; this.pending = [];
+    this.ctx.workspaceState.update('chat', []);
+    this.post({ type: 'load', items: [] }); this.postPending();
+  }
 }
 
 async function activate(ctx) {
@@ -236,9 +310,16 @@ async function activate(ctx) {
   reg('aiguilleur.composeOrder', async () => {
     const c = cfg();
     await chat.prepare();
-    await composeOrder({ vscode, P, c, cwd: chat.cwd, key: await ctx.secrets.get(KEY) });
+    const codexModels = () => A.listCodexModels({ cmd: c.codexPath, root: chat.cwd, home: path.join(chat.store, 'codex') });
+    await composeOrder({ vscode, P, c, cwd: chat.cwd, key: await ctx.secrets.get(KEY), codexModels });
   });
   reg('aiguilleur.newChat', () => chat.newChat());
+  // Clic droit dans l'explorateur : VSCodium passe le fichier cliqué, puis toute la sélection.
+  reg('aiguilleur.attachFile', async (uri, selected) => {
+    const uris = selected?.length ? selected : uri ? [uri] : [vscode.window.activeTextEditor?.document.uri];
+    await vscode.commands.executeCommand('aiguilleur.chat.focus');
+    chat.addSources(uris.filter((u) => u?.scheme === 'file').map((u) => ({ path: u.fsPath })));
+  });
   reg('aiguilleur.refresh', () => chat.refresh());
   reg('aiguilleur.setKey', async () => {
     const k = await vscode.window.showInputBox({ title: 'Clé Ollama', prompt: 'À créer sur ollama.com/settings/keys. Elle reste dans le stockage sécurisé de l’éditeur.', password: true, ignoreFocusOut: true });

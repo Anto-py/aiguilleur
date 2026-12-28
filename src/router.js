@@ -6,12 +6,11 @@ const TIERS = ['simple', 'moyenne', 'difficile'];
 // Ordre d'essai par défaut, en « ia » ou « ia:modèle ». Les réglages peuvent le remplacer.
 // « ollama » seul prend le petit modèle pour le simple, le gros pour le reste.
 const ORDER = {
-  simple: ['ollama:inkling-2-small', 'antigravity:gemini-4-neon-low', 'claude:haiku'],
-  moyenne: ['antigravity:gemini-4-neon-medium', 'claude:sonnet', 'ollama'],
-  difficile: ['claude:opus', 'antigravity:gemini-4-neon-high', 'claude:sonnet'],
+  simple: ['ollama:inkling-2-small', 'antigravity:gemini-4-neon-low', 'codex', 'claude:haiku'],
+  moyenne: ['antigravity:gemini-4-neon-medium', 'codex', 'ollama', 'claude:sonnet'],
+  difficile: ['claude:opus', 'codex', 'antigravity:gemini-4-neon-high', 'claude:sonnet'],
 };
-// Codex n'est pas encore appelable (étape 4 du plan) : ses entrées sont ignorées.
-const USABLE = ['ollama', 'antigravity', 'claude'];
+const USABLE = ['ollama', 'antigravity', 'codex', 'claude'];
 
 // La coupure se fait au premier « : », les noms de modèles Ollama en contiennent.
 function parseEntry(entry) {

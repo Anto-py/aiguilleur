@@ -4,7 +4,10 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { askClaudeAgent } = require('../src/agent');
+const { askClaudeAgent, instructions, restrictions } = require('../src/agent');
+
+// Les tests ne lisent pas les réglages réels de la machine.
+process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-config-'));
 
 function project(git = true) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-'));
@@ -30,13 +33,46 @@ async function run(text, options = {}) {
   return out;
 }
 
-test('la session démarre sans réglages hérités et dans le mode qui demande', async () => {
+test('la session charge les réglages, verrouille les autorisations, et démarre en mode qui demande', async () => {
   const r = await run('commande');
   const order = r.received.map((x) => x.method).filter(Boolean);
   assert.ok(order.indexOf('session/set_mode') < order.indexOf('session/prompt'));
   assert.equal(r.received.find((x) => x.method === 'session/set_mode').params.modeId, 'default');
   const options = r.received.find((x) => x.method === 'session/new').params._meta.claudeCode.options;
-  assert.deepEqual(options, { settingSources: [], strictMcpConfig: true, allowDangerouslySkipPermissions: false });
+  assert.deepEqual(options.settingSources, ['user', 'project', 'local']);
+  assert.equal(options.strictMcpConfig, false);
+  assert.equal(options.allowDangerouslySkipPermissions, false);
+  assert.equal(options.managedSettings.allowManagedPermissionRulesOnly, true);
+  assert.equal(options.managedSettings.allowManagedHooksOnly, undefined);
+  assert.equal(options.managedSettings.permissions.disableBypassPermissionsMode, 'disable');
+});
+
+const settings = (dir, permissions) => {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'settings.json'), typeof permissions === 'string' ? permissions : JSON.stringify({ permissions }));
+};
+
+test('les interdictions de l’utilisateur et du projet sont reportées, pas les autorisations', () => {
+  const root = project(), config = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-config-'));
+  settings(config, { allow: ['Bash'], deny: ['mcp__a__achat'], ask: ['mcp__a__efface'] });
+  settings(path.join(root, '.claude'), { deny: ['Bash(rm:*)'] });
+  assert.deepEqual(restrictions(root, config), { deny: ['mcp__a__achat', 'Bash(rm:*)'], ask: ['mcp__a__efface'] });
+});
+
+test('réglages illisibles : l’agent n’est pas lancé', async () => {
+  const root = project();
+  settings(path.join(root, '.claude'), '{ pas du JSON');
+  const r = await run('commande', { root });
+  assert.match(r.error.message, /illisibles/);
+  assert.equal(r.received.length, 0);
+});
+
+test('AGENTS.md est transmis seulement si aucun CLAUDE.md n’est là', () => {
+  const root = project();
+  fs.writeFileSync(path.join(root, 'AGENTS.md'), 'consigne-agents');
+  assert.match(instructions(root), /consigne-agents/);
+  fs.writeFileSync(path.join(root, 'CLAUDE.md'), '@AGENTS.md');
+  assert.doesNotMatch(instructions(root), /consigne-agents/);
 });
 
 test('une commande est demandée ; refusée, elle ne compte pas comme une action', async () => {
@@ -100,4 +136,50 @@ test('Arrêter interrompt l’agent', async () => {
 
 test('sans réponse dans le délai, l’agent est arrêté', async () => {
   assert.match((await run('attends', { timeoutMs: 400 })).error.message, /délai/);
+});
+
+test('réflexion réglée après le modèle ; un niveau absent est ramené et signalé', async () => {
+  const notes = [], seen = [];
+  const r = await run('commande', { model: 'haiku', effort: 'max', onNote: (n) => notes.push(n), onContext: (c) => seen.push(c) });
+  const set = r.received.filter((x) => x.method === 'session/set_config_option').map((x) => `${x.params.configId}=${x.params.value}`);
+  assert.deepEqual(set, ['model=haiku', 'effort=high']);
+  assert.match(notes[0], /high/);
+  assert.deepEqual(seen, [{ used: 1200, size: 200000 }]);
+  assert.deepEqual(r.result.context, { used: 1200, size: 200000 });
+});
+
+test('images, PDF et dossiers des pièces jointes arrivent à l’agent', async () => {
+  const media = [{ mime: 'image/png', data: 'QQ==', path: '/x.png' }, { mime: 'application/pdf', data: 'QQ==', path: '/y.pdf' }];
+  const r = await run('commande', { media, extraDirs: ['/copies/1'] });
+  const prompt = r.received.find((x) => x.method === 'session/prompt').params.prompt;
+  assert.deepEqual(prompt.map((b) => b.type), ['text', 'image', 'resource']);
+  assert.equal(prompt[2].resource.mimeType, 'application/pdf');
+  assert.deepEqual(r.received.find((x) => x.method === 'session/new').params._meta.claudeCode.options.additionalDirectories, ['/copies/1']);
+});
+
+const modes = (r) => r.received.filter((x) => x.method === 'session/set_mode').map((x) => x.params.modeId);
+const permissions = (r) => r.received.find((x) => x.method === 'session/new').params._meta.claudeCode.options.managedSettings.permissions;
+
+test('libre : mode « auto » de Claude Code, sans jamais « bypass » ; ce que le filtre demande t’est demandé', async () => {
+  const r = await run('écrit', { level: 'libre' });
+  assert.deepEqual(modes(r), ['auto']);
+  assert.equal(permissions(r).disableAutoMode, undefined);
+  assert.equal(permissions(r).disableBypassPermissionsMode, 'disable');
+  assert.deepEqual(r.asked, ['edit']);
+});
+
+test('hors mode libre, le filtre « auto » reste désactivé', async () => {
+  const r = await run('commande');
+  assert.equal(permissions(r).disableAutoMode, 'disable');
+});
+
+test('libre indisponible : retour au mode qui demande, et c’est dit', async () => {
+  const notes = [];
+  process.env.FAUX_SANS_AUTO = '1';
+  try {
+    const r = await run('commande', { level: 'libre', onNote: (n) => notes.push(n) });
+    assert.deepEqual(modes(r), ['auto', 'default']);
+    assert.match(notes.join(), /indisponible/);
+    assert.ok(!r.error);
+  } finally { delete process.env.FAUX_SANS_AUTO; }
 });

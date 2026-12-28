@@ -1,8 +1,8 @@
 {
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
-  "description": "Chat et agent qui répartit les demandes entre Claude Code, Antigravity et Ollama Cloud selon la difficulté et les quotas.",
-  "version": "0.2.0",
+  "description": "Agent qui répartit les demandes entre Claude Code, Antigravity, Codex et Ollama Cloud selon la difficulté et les quotas.",
+  "version": "0.4.0",
   "publisher": "local",
   "license": "MIT",
   "engines": {
@@ -66,6 +66,10 @@
       {
         "command": "aiguilleur.composeOrder",
         "title": "Aiguilleur : Composer l’ordre des modèles"
+      },
+      {
+        "command": "aiguilleur.attachFile",
+        "title": "Aiguilleur : Joindre au chat"
       }
     ],
     "menus": {
@@ -95,6 +99,13 @@
           "when": "view == aiguilleur.chat",
           "group": "2_x"
         }
+      ],
+      "explorer/context": [
+        {
+          "command": "aiguilleur.attachFile",
+          "when": "resourceScheme == file && !explorerResourceIsFolder",
+          "group": "5_aiguilleur"
+        }
       ]
     },
     "configuration": {
@@ -119,7 +130,7 @@
           "default": true,
           "scope": "machine",
           "order": 2,
-          "description": "Utiliser Codex. Pas encore branché : ce réglage n’a aucun effet pour le moment."
+          "description": "Utiliser Codex. Décoché, il n’est jamais appelé."
         },
         "aiguilleur.ollama.enabled": {
           "type": "boolean",
@@ -139,6 +150,7 @@
           "default": [
             "ollama:inkling-2-small",
             "antigravity:gemini-4-neon-low",
+            "codex",
             "claude:haiku"
           ],
           "scope": "machine",
@@ -155,8 +167,9 @@
           "uniqueItems": true,
           "default": [
             "antigravity:gemini-4-neon-medium",
-            "claude:sonnet",
-            "ollama"
+            "codex",
+            "ollama",
+            "claude:sonnet"
           ],
           "scope": "machine",
           "order": 5,
@@ -172,6 +185,7 @@
           "uniqueItems": true,
           "default": [
             "claude:opus",
+            "codex",
             "antigravity:gemini-4-neon-high",
             "claude:sonnet"
           ],
@@ -317,20 +331,53 @@
           "type": "string",
           "enum": [
             "equilibre",
-            "prudent"
+            "prudent",
+            "libre"
           ],
           "enumItemLabels": [
             "Équilibré",
-            "Prudent"
+            "Prudent",
+            "Libre (filtré)"
           ],
           "default": "equilibre",
           "scope": "machine",
           "order": 10,
           "enumDescriptions": [
             "Modifie les fichiers du projet sans demander. Demande avant les commandes qui agissent, et avant toute écriture hors du projet.",
-            "Demande aussi avant chaque modification."
+            "Demande aussi avant chaque modification.",
+            "Mode « auto » de Claude Code : un filtre automatique décide de ce qui est bloqué ou demandé. Il peut se tromper."
           ],
           "description": "Ce que l’agent fait sans te demander. Aujourd’hui, seul Claude Code est un agent."
+        },
+        "aiguilleur.reasoning": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "enumDescriptions": [
+            "Réglage par défaut de chaque service",
+            "Légère",
+            "Moyenne",
+            "Forte",
+            "Très forte",
+            "Maximale"
+          ],
+          "default": "auto",
+          "scope": "machine",
+          "order": 19,
+          "description": "Niveau de réflexion demandé aux modèles. Modifiable aussi en bas du panneau. Un modèle qui ne propose pas ce niveau prend le plus proche, ou son réglage par défaut."
+        },
+        "aiguilleur.codex.path": {
+          "type": "string",
+          "default": "codex",
+          "scope": "machine",
+          "description": "Commande ou chemin complet de Codex.",
+          "order": 23
         }
       }
     }

@@ -2,7 +2,7 @@
 const vs = acquireVsCodeApi();
 const $ = (id) => document.getElementById(id);
 const log = $('log'), input = $('input');
-let file, busy = false, live;
+let files = [], busy = false, live;
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
@@ -60,7 +60,7 @@ function head(box, it) {
 }
 function add(it) {
   log.querySelector('.empty')?.remove();
-  if (it.role === 'user') { const u = el('div', 'user', it.text); if (it.file) u.append(el('small', '', 'Joint : ' + it.file.name)); log.append(u); return; }
+  if (it.role === 'user') { const u = el('div', 'user', it.text); const joined = it.files || (it.file ? [it.file] : []); if (joined.length) u.append(el('small', '', 'Joint : ' + joined.map((f) => f.name).join(', '))); log.append(u); return; }
   const b = el('div', 'bot'); head(b, it); b.append(markdown(it.text));
   if (it.changed?.length) b.append(el('div', 'changed', 'Fichiers modifiés : ' + it.changed.join(', ')));
   if (it.acted) b.dataset.acted = '1';
@@ -77,9 +77,26 @@ function retryButton() {
 const bottom = () => { log.scrollTop = log.scrollHeight; };
 const near = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
 
-function setFile(f) {
-  file = f; const c = $('chip'); c.hidden = !f; c.textContent = '';
-  if (f) { c.append('Joint : ' + f.name); const x = el('button', 'ghost', 'Retirer'); x.type = 'button'; x.onclick = () => setFile(); c.append(x); }
+function chips(list) {
+  files = list;
+  const box = $('chips'); box.hidden = !list.length;
+  box.replaceChildren(...list.map((f) => {
+    const chip = el('span', 'chip', f.name), x = el('button', 'ghost', '×');
+    x.type = 'button'; x.title = 'Retirer'; x.setAttribute('aria-label', `Retirer ${f.name}`);
+    x.onclick = () => vs.postMessage({ type: 'detach', id: f.id });
+    chip.append(x); return chip;
+  }));
+}
+const short = (n) => (n >= 1e6 ? `${(n / 1e6).toLocaleString('fr', { maximumFractionDigits: 1 })} M` : n >= 1000 ? `${Math.round(n / 1000)} k` : String(n));
+// Compteur de fenêtre de contexte : la place prise au dernier échange.
+function contextMeter(c, dropped) {
+  const box = $('context'), bar = box.querySelector('i'), label = box.querySelector('span');
+  const pct = c?.size ? Math.min(100, Math.round((c.used / c.size) * 100)) : null;
+  bar.style.width = `${pct ?? 0}%`;
+  box.className = pct >= 80 ? 'full' : '';
+  label.textContent = !c ? 'Contexte : —' : pct === null ? `Contexte : ${short(c.used)} jetons (taille inconnue)`
+    : `Contexte : ${short(c.used)} / ${short(c.size)} (${pct < 1 ? '< 1' : pct} %)`;
+  if (dropped) label.textContent += ` · ${dropped} ancien${dropped > 1 ? 's' : ''} message${dropped > 1 ? 's' : ''} non renvoyé${dropped > 1 ? 's' : ''}`;
 }
 const when = (t) => new Date(t).toLocaleString('fr', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 // Le menu ne propose que les IA activées dans les réglages.
@@ -120,7 +137,7 @@ const ASK = { execute: 'lancer une commande', edit: 'modifier un fichier', delet
 function permission(m) {
   if (!live) start();
   const card = el('div', 'ask');
-  card.append(el('strong', '', `Claude Code demande à ${ASK[m.kind] || 'utiliser un outil'}`));
+  card.append(el('strong', '', `${NAMES[m.provider] || 'L’agent'} demande à ${ASK[m.kind] || 'utiliser un outil'}`));
   if (m.command) card.append(el('pre', '', m.command));
   else {
     if (m.title) card.append(el('div', '', m.title));
@@ -138,10 +155,10 @@ function permission(m) {
 }
 // Toujours visible : on doit savoir avant d'envoyer si l'IA peut agir.
 const AGENT = {
-  active: (f) => `Agent actif dans « ${f} » : Claude Code seulement. Les autres IA répondent sans rien toucher.`,
+  active: (f) => `Agent actif dans « ${f} » : l’IA choisie peut lire et modifier les fichiers.`,
   untrusted: (f) => `Agent inactif : « ${f} » n’est pas un dossier approuvé. Simple chat.`,
   nofolder: () => 'Agent inactif : aucun dossier ouvert. Simple chat.',
-  disabled: () => 'Agent inactif : Claude Code est désactivé. Simple chat.',
+  disabled: () => 'Aucune IA activée dans les réglages.',
 };
 function agentLine(a) {
   const line = $('agent');
@@ -162,12 +179,42 @@ $('form').onsubmit = (e) => {
   e.preventDefault();
   if (busy) return vs.postMessage({ type: 'stop' });
   const text = input.value.trim(); if (!text) return;
-  add({ role: 'user', text, file });
-  vs.postMessage({ type: 'ask', text, file, forced: $('who').value });
-  input.value = ''; setFile(); bottom();
+  add({ role: 'user', text, files });
+  vs.postMessage({ type: 'ask', text, forced: $('who').value });
+  input.value = ''; bottom();
 };
 input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) $('form').requestSubmit(); } };
 $('attach').onclick = () => vs.postMessage({ type: 'attach' });
+$('pick').onclick = () => vs.postMessage({ type: 'pick' });
+for (const key of ['effort', 'level']) $(key).onchange = () => vs.postMessage({ type: 'set', key, value: $(key).value });
+
+// Glisser-déposer. VSCodium ne laisse le dépôt arriver jusqu'ici que si Maj est tenue.
+const carries = (dt) => [...dt.types].some((t) => /^(files|text\/uri-list|resourceurls|application\/vnd\.code\.uri-list)$/i.test(t));
+const dragging = (on) => document.body.classList.toggle('drag', on);
+const base64 = (blob) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).split(',')[1] || '');
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(blob);
+});
+function complain(text) { log.append(el('div', 'error', text)); bottom(); }
+addEventListener('dragover', (e) => { if (carries(e.dataTransfer)) { e.preventDefault(); dragging(true); } });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) dragging(false); });
+addEventListener('drop', async (e) => {
+  dragging(false);
+  if (!carries(e.dataTransfer)) return;
+  e.preventDefault();
+  // Tout lire tout de suite : le contenu du dépôt disparaît dès la première attente.
+  const dt = e.dataTransfer, dropped = [...dt.files];
+  let uris = (dt.getData('application/vnd.code.uri-list') || dt.getData('text/uri-list')).split(/\r?\n/).filter((u) => u.startsWith('file:'));
+  if (!uris.length) { try { uris = JSON.parse(dt.getData('resourceurls') || '[]').filter((u) => u.startsWith('file:')); } catch { /* format inattendu */ } }
+  if (uris.length) return vs.postMessage({ type: 'drop-uris', uris });
+  for (const f of dropped) {
+    if (f.size > 20 * 1024 * 1024) { complain(`« ${f.name} » dépasse 20 Mo.`); continue; }
+    try { vs.postMessage({ type: 'drop', files: [{ name: f.name, data: await base64(f) }] }); }
+    catch { complain(`« ${f.name} » n’a pas pu être lu (un dossier ne peut pas être joint).`); }
+  }
+});
 
 let pending;
 function draw() { pending = 0; if (!live) return; const n = near(); live.body.replaceChildren(markdown(live.text)); if (n) bottom(); }
@@ -175,6 +222,8 @@ function draw() { pending = 0; if (!live) return; const n = near(); live.body.re
 addEventListener('message', ({ data: m }) => {
   if (m.type === 'load') {
     log.textContent = ''; live = null; m.items.forEach(add);
+    const last = [...m.items].reverse().find((i) => i.role === 'assistant');
+    contextMeter(last?.context, last?.dropped);
     if (!m.items.length) { log.append(el('p', 'empty')); intro(); }
     if (m.busy !== undefined) setBusy(m.busy); retryButton(); bottom();
   } else if (m.type === 'busy') setBusy(m.busy);
@@ -184,9 +233,14 @@ addEventListener('message', ({ data: m }) => {
   else if (m.type === 'permission') permission(m);
   else if (m.type === 'agent-note' && live) live.actions.append(el('div', 'note', m.text));
   else if (m.type === 'text' && live) { live.text += m.text; pending = pending || requestAnimationFrame(draw); }
-  else if (m.type === 'done') { live?.box.remove(); live = null; const n = near(); add(m.item); retryButton(); if (n) bottom(); }
-  else if (m.type === 'error') { live?.box.remove(); live = null; log.append(el('div', 'error', m.text)); if (m.restore && !input.value) { input.value = m.restore.text; setFile(m.restore.file); } bottom(); }
-  else if (m.type === 'attached') { if (m.error) { log.append(el('div', 'error', m.error)); bottom(); } else setFile(m); }
-  else if (m.type === 'quota') { choices(m.services); quota(m.status, m.services); agentLine(m.agent); }
+  else if (m.type === 'done') { live?.box.remove(); live = null; const n = near(); add(m.item); contextMeter(m.item.context, m.item.dropped); retryButton(); if (n) bottom(); }
+  else if (m.type === 'error') { live?.box.remove(); live = null; log.append(el('div', 'error', m.text)); if (m.restore && !input.value) input.value = m.restore.text; bottom(); }
+  else if (m.type === 'pending') chips(m.files);
+  else if (m.type === 'context') contextMeter(m.context);
+  else if (m.type === 'quota') {
+    choices(m.services); quota(m.status, m.services); agentLine(m.agent);
+    $('effort').value = m.settings.effort; $('level').value = m.settings.level;
+    $('level').disabled = m.agent.state !== 'active';
+  }
 });
 vs.postMessage({ type: 'ready' });

@@ -26,7 +26,14 @@ button:hover{background:var(--vscode-button-hoverBackground)}
 select{color:var(--vscode-dropdown-foreground);background:var(--vscode-dropdown-background);border-color:var(--vscode-dropdown-border);padding:4px}
 .ghost{color:var(--vscode-foreground);background:transparent;border-color:var(--vscode-panel-border)}.ghost:hover{background:var(--vscode-toolbar-hoverBackground)}
 .code button,.bot>.ghost{font-size:11px;padding:1px 8px}
-#chip{font-size:11px;margin-bottom:6px}#chip button{padding:0 6px;margin-left:6px}
+#chips{display:flex;flex-wrap:wrap;gap:4px;font-size:11px;margin-bottom:6px}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:1px 2px 1px 8px;border:1px solid var(--vscode-panel-border);border-radius:10px;max-width:100%;overflow-wrap:anywhere}
+.chip button{padding:0 6px;border:0;font-size:13px}
+.bar select{flex:1 1 auto;min-width:0;font-size:11px}
+#context{margin-top:8px;font-size:11px;color:var(--vscode-descriptionForeground)}
+#context.full{color:var(--vscode-editorWarning-foreground)}#context.full .meter i{background:var(--vscode-charts-orange)}
+button:disabled,select:disabled{opacity:.5;cursor:default}
+body.drag{outline:2px dashed var(--vscode-focusBorder);outline-offset:-4px}
 .tool{font:11px var(--vscode-editor-font-family);color:var(--vscode-descriptionForeground);white-space:pre-wrap;overflow-wrap:anywhere}
 .changed{font-size:11px;margin-top:4px;color:var(--vscode-descriptionForeground)}
 .ask{border:1px solid var(--vscode-editorWarning-foreground);border-radius:4px;padding:8px 10px;margin:8px 0}

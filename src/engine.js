@@ -32,6 +32,18 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
     steps = [{ provider: forced, model, size: tier === 'simple' ? 'small' : 'large' }]; reasons = ['choix manuel'];
   }
   else ({ steps, notes } = plan(tier, status, reserve, prefs));
+  const kept = trim(messages);
+  // Une image, un PDF ou un fichier non textuel, dans la question ou l'historique renvoyé, demande Claude.
+  const vision = messages[messages.length - 1].media?.length ? 'question' : kept.some((m) => m.media?.length) ? 'history' : undefined;
+  if (vision && forced && forced !== 'claude') {
+    if (vision === 'question') throw new Error('Cette pièce jointe n’est lue que par Claude Code : choisis « Auto » ou « Claude Code », ou retire-la.');
+    notes = [`${NAMES[forced]} ne voit pas les images, PDF et fichiers non textuels envoyés plus tôt.`];
+  } else if (vision && !forced) {
+    if (enabled?.claude === false) throw new Error('Cette pièce jointe n’est lue que par Claude Code, qui est désactivé.');
+    const claude = steps.filter((s) => s.provider === 'claude');
+    steps = claude.length ? claude : [{ provider: 'claude', model: candidates(tier, prefs).find((c) => c.provider === 'claude')?.model, size: 'large' }];
+    reasons = [...reasons, 'pièce jointe pour Claude'];
+  }
   const preferred = candidates(tier, prefs)[0];
   if (!steps.length) throw new Error(preferred
     ? 'Toutes les IA prévues pour cette tâche ont atteint leur limite. Choisis-en une à la main pour réessayer quand même.'
@@ -45,8 +57,8 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
     const fallback = !forced && tier === 'difficile' && (step.provider !== preferred.provider || step.model !== preferred.model);
     emit({ type: 'start', provider: step.provider, model: step.model, name: NAMES[step.provider], tier, reasons, notes: [...notes, ...failures], fallback });
     try {
-      const r = await ask(step, trim(messages), (t) => emit({ type: 'text', text: t }));
-      return { ...r, provider: step.provider, tier, reasons, notes: [...notes, ...failures], fallback };
+      const r = await ask(step, kept, (t) => emit({ type: 'text', text: t }));
+      return { ...r, provider: step.provider, tier, reasons, notes: [...notes, ...failures, ...(r.note ? [r.note] : [])], fallback, dropped: messages.length - kept.length };
     } catch (e) {
       // Arrêt demandé, ou agent interrompu après avoir agi : pas de relais automatique.
       if (e.kind === 'cancel' || e.acted) throw Object.assign(e, { provider: step.provider, tier, reasons });

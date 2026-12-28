@@ -19,12 +19,13 @@ const vscode = {
   },
   commands: { registerCommand: (id, fn) => { commands[id] = fn; return {}; }, executeCommand: async (id) => { executed.push(id); } },
   ConfigurationTarget: { Global: 1 },
-  Uri: { file: (f) => f },
+  Uri: { file: (f) => f, joinPath: (...p) => p.join('/') },
 };
 const load = Module._load;
 Module._load = function (request, ...rest) { return request === 'vscode' ? vscode : load.call(this, request, ...rest); };
 
 const P = require('../src/providers');
+const A = require('../src/agent');
 const { activate } = require('../src/extension');
 
 async function chat(changes, fail = []) {
@@ -49,6 +50,8 @@ async function chat(changes, fail = []) {
     listOllamaModels: async () => ['petit:1'],
   });
   const state = () => { const d = {}; return { get: (k) => d[k], update: async (k, v) => { d[k] = v; } }; };
+  // Aucun agent réel : chacun est remplacé, sauf celui que le test fournit.
+  Object.assign(A, { askCodexAgent: fake('codex'), askAntigravityAgent: fake('antigravity'), askOllamaAgent: fake('ollama') });
   await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: '/x' }, secrets: { get: async () => 'clé' } });
   const posted = [];
   provider.view = { webview: { postMessage: (m) => posted.push(m) } };
@@ -72,7 +75,7 @@ test('Antigravity désactivé : pas même interrogé sur son quota, ni après un
 test('le menu et les jauges ne montrent que les IA activées', async () => {
   const c = await chat({ 'claude.enabled': false });
   await c.ask();
-  assert.deepEqual(c.posted.filter((m) => m.type === 'quota').at(-1).services, ['ollama', 'antigravity']);
+  assert.deepEqual(c.posted.filter((m) => m.type === 'quota').at(-1).services, ['ollama', 'antigravity', 'codex']);
 });
 
 test("l'ordre des réglages arrive jusqu'aux appels", async () => {
@@ -115,7 +118,6 @@ test('la liste de « agy models » est lue, sans sa ligne d’attente', () => {
   assert.deepEqual(P.parseAntigravityModels('Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\n'), ['gemini-4-neon-high']);
 });
 
-const A = require('../src/agent');
 const FOLDER = { uri: { scheme: 'file', fsPath: '/projet' } };
 
 async function agentChat(behaviour, changes = {}) {
@@ -184,7 +186,10 @@ test('le chat dit si l’agent est actif, et sinon pourquoi', async () => {
   assert.deepEqual(await state({}), { state: 'nofolder' });
   const open = () => { vscode.workspace.workspaceFolders = [FOLDER]; };
   assert.deepEqual(await state({}, open), { state: 'active', folder: 'projet' });
-  assert.deepEqual(await state({ 'claude.enabled': false }, open), { state: 'disabled' });
+  assert.deepEqual(await state({ 'claude.enabled': false }, open), { state: 'active', folder: 'projet' });
+  const none = { 'claude.enabled': false, 'antigravity.enabled': false, 'codex.enabled': false, 'ollama.enabled': false };
+  assert.deepEqual(await state(none, open), { state: 'disabled' });
+  delete settings['codex.enabled'];
   assert.deepEqual(await state({}, () => { open(); vscode.workspace.isTrusted = false; }), { state: 'untrusted', folder: 'projet' });
 });
 
@@ -192,4 +197,58 @@ test('« Approuver ce dossier » ouvre la gestion de la confiance de l’éditeu
   await chat({});
   await provider.onMessage({ type: 'trust' });
   assert.deepEqual(executed.slice(-1), ['workbench.trust.manage']);
+});
+
+test('le panneau enregistre réflexion et permissions, et rien d’autre', async () => {
+  const c = await chat({ reasoning: 'auto', 'agent.level': 'equilibre' });
+  await provider.onMessage({ type: 'set', key: 'effort', value: 'xhigh' });
+  await provider.onMessage({ type: 'set', key: 'level', value: 'prudent' });
+  assert.equal(settings.reasoning, 'xhigh');
+  assert.equal(settings['agent.level'], 'prudent');
+  for (const [key, value] of [['level', 'tout'], ['claude.path', 'x'], ['__proto__', 'x']]) await provider.onMessage({ type: 'set', key, value });
+  assert.equal(settings['agent.level'], 'prudent');
+  assert.equal(settings['claude.path'], undefined);
+  assert.deepEqual(c.posted.filter((m) => m.type === 'quota').at(-1).settings, { effort: 'xhigh', level: 'prudent' });
+  delete settings.reasoning; delete settings['agent.level'];
+});
+
+test('une pièce déposée part avec la question ; après un échec, elle revient', async () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-ext-'));
+  fs.writeFileSync(path.join(dir, 'note.txt'), 'contenu-joint');
+  const c = await chat({ 'order.difficile': ['claude'] }, ['claude']);
+  await provider.onMessage({ type: 'drop-uris', uris: [require('url').pathToFileURL(path.join(dir, 'note.txt')).href, 'https://exemple.test/x'] });
+  assert.deepEqual(c.posted.filter((m) => m.type === 'pending').at(-1).files.map((f) => f.name), ['note.txt']);
+  await c.ask();
+  assert.equal(c.posted.filter((m) => m.type === 'pending').at(-1).files.length, 1);
+  let sent;
+  P.askClaude = async (args) => { sent = args.messages.at(-1).content; return { text: 'ok', model: 'faux' }; };
+  await c.ask();
+  assert.match(sent, /contenu-joint/);
+  assert.equal(c.posted.filter((m) => m.type === 'pending').at(-1).files.length, 0);
+});
+
+test('dans un dossier approuvé, chaque IA passe par son agent, et la demande la nomme', async () => {
+  for (const [provider, fn] of [['antigravity', 'askAntigravityAgent'], ['codex', 'askCodexAgent'], ['ollama', 'askOllamaAgent']]) {
+    const c = await agentChat(async () => { throw new Error('pas Claude'); }, { 'order.difficile': [provider] });
+    let seen;
+    A[fn] = async (o) => { seen = o; await o.onPermission({ kind: 'execute', rawInput: { command: 'x' } }); return { text: 'ok', model: 'faux', agent: true }; };
+    const running = c.ask();
+    let request;
+    while (!(request = c.posted.find((m) => m.type === 'permission'))) await soon();
+    assert.equal(request.provider, provider);
+    await provider_reply(request.id);
+    await running;
+    assert.equal(seen.root, '/projet');
+  }
+});
+const provider_reply = (id) => provider.onMessage({ type: 'permission-answer', id, ok: false });
+
+test('sans dossier, Codex répond en chat : tout ce qu’il demande est refusé', async () => {
+  const c = await chat({ 'order.difficile': ['codex'] });
+  let seen;
+  A.askCodexAgent = async (o) => { seen = o; return { text: 'ok', model: 'faux' }; };
+  await c.ask();
+  assert.equal(seen.level, 'chat');
+  assert.equal(await seen.onPermission({ kind: 'edit' }), false);
 });

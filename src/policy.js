@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 // Écrire ici peut faire exécuter des commandes plus tard, ou élargir les autorisations.
-const PROTECTED = ['.git', '.claude', '.vscode', '.husky', '.devcontainer'];
+const PROTECTED = ['.git', '.claude', '.codex', '.agents', '.gemini', '.vscode', '.husky', '.devcontainer'];
 
 const present = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
 

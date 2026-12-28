@@ -37,6 +37,8 @@ function childEnv() {
   const env = { ...process.env };
   // Sans ça, Claude Code facturerait la clé API au lieu d'utiliser l'abonnement.
   delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; delete env.ELECTRON_RUN_AS_NODE;
+  // De même pour Codex, dont ces variables changeraient aussi la configuration ou le mode.
+  for (const k of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_CONFIG', 'CODEX_ACP_EXTERNAL_SANDBOX', 'INITIAL_AGENT_MODE']) delete env[k];
   return env;
 }
 
@@ -105,12 +107,23 @@ function transcript(messages) {
   return `Conversation jusqu'ici :\n\n${h}\n\n---\nNouvelle question, à laquelle tu réponds :\n\n${last}`;
 }
 
-async function askClaude({ messages, model, cmd, cwd, signal, timeoutMs, onText, onQuota }) {
+// Taille de la conversation au dernier échange : tout ce qui a été lu, plus la réponse.
+const tokens = (u, ...keys) => keys.reduce((n, k) => n + (u?.[k] || 0), 0);
+
+async function askClaude({ messages, model, cmd, cwd, signal, timeoutMs, onText, onQuota, effort, media = [] }) {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt', SYSTEM];
   if (checkModel(model)) args.push('--model', model);
+  if (effort) args.push('--effort', effort);
+  let input = transcript(messages);
+  // Images et PDF ne passent qu'en entrée structurée.
+  if (media.length) {
+    args.push('--input-format', 'stream-json');
+    const blocks = media.map((m) => ({ type: m.mime === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: m.mime, data: m.data } }));
+    input = `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: input }, ...blocks] } })}\n`;
+  }
   let text = '', result, used = model, rejected;
-  const out = await runJsonLines({ cmd, args, cwd, signal, timeoutMs, input: transcript(messages), onEvent(ev) {
+  const out = await runJsonLines({ cmd, args, cwd, signal, timeoutMs, input, onEvent(ev) {
     if (ev.type === 'system' && ev.subtype === 'init') used = ev.model || used;
     else if (ev.type === 'rate_limit_event' && ev.rate_limit_info) {
       const i = ev.rate_limit_info;
@@ -126,13 +139,40 @@ async function askClaude({ messages, model, cmd, cwd, signal, timeoutMs, onText,
     throw e;
   }
   if (!text && result.result) { text = result.result; onText(text); }
-  return { text, model: used };
+  const windows = Object.values(result.modelUsage || {}).map((m) => m.contextWindow || 0);
+  const size = result.modelUsage?.[used]?.contextWindow || Math.max(0, ...windows) || undefined;
+  const count = tokens(result.usage, 'input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens');
+  return { text, model: used, context: count ? { used: count, size } : undefined };
 }
 
-async function askAntigravity({ messages, model, cmd, cwd, signal, timeoutMs, onText }) {
+// Chez Antigravity, le niveau de réflexion fait partie du nom du modèle (« …-low », « …-xhigh »).
+// Chaque modèle a ses propres niveaux : ils sont lus dans la liste de « agy models ».
+const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const LABELS = { low: 'légère', medium: 'moyenne', high: 'forte', xhigh: 'très forte', max: 'maximale' };
+function antigravityEffort(model, effort, known = []) {
+  if (!effort) return { model, args: [] };
+  if (!model) return { model, args: ['--effort', effort] };
+  const found = /^(.+)-(low|medium|high|xhigh|max)$/.exec(model);
+  if (!found) return { model, args: [], note: 'Antigravity : ce modèle n’a pas de réglage de réflexion.' };
+  // Sans la liste, on s'arrête à « forte », que tous les modèles à niveaux proposent.
+  const exists = (l) => (known.length ? known.includes(`${found[1]}-${l}`) : EFFORT_LEVELS.indexOf(l) <= 2);
+  const level = EFFORT_LEVELS.slice(0, EFFORT_LEVELS.indexOf(effort) + 1).reverse().find(exists) || found[2];
+  const note = level === effort ? undefined : `Antigravity : réflexion ${LABELS[level]}, le maximum de ce modèle.`;
+  return { model: `${found[1]}-${level}`, args: [], note };
+}
+
+let antigravityModels;
+async function knownModels(cmd, cwd) {
+  if (!antigravityModels?.length) antigravityModels = await listAntigravityModels(cmd, cwd).catch(() => []);
+  return antigravityModels;
+}
+
+async function askAntigravity({ messages, model: wanted, cmd, cwd, signal, timeoutMs, onText, effort }) {
   // --mode plan + --sandbox + dossier vide : pas d'accès au projet.
   const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan', '--sandbox'];
+  const { model, args: extra, note } = antigravityEffort(wanted, effort, effort && wanted ? await knownModels(cmd, cwd) : []);
   if (checkModel(model)) args.push('--model', model);
+  args.push(...extra);
   let text = '', result, used = model;
   const input = JSON.stringify({ event: 'user', message: { content: `${SYSTEM}\n\n${transcript(messages)}` } }) + '\n';
   const out = await runJsonLines({ cmd, args, cwd, signal, timeoutMs, input, keepStdin: true, onEvent(raw) {
@@ -149,10 +189,11 @@ async function askAntigravity({ messages, model, cmd, cwd, signal, timeoutMs, on
   }
   if (!text && result.response) { text = result.response; onText(text); }
   if (!text) throw new ProviderError('error', out.stderr.trim().slice(0, 400) || 'Réponse vide.');
-  return { text, model: used || 'modèle par défaut' };
+  const count = tokens(result.usage, 'input_tokens', 'cache_read_tokens', 'output_tokens');
+  return { text, model: used || 'modèle par défaut', note, context: count ? { used: count } : undefined };
 }
 
-async function askOllama({ messages, model, key, signal, timeoutMs, onText, baseUrl = 'https://ollama.com' }) {
+async function askOllama({ messages, model, key, signal, timeoutMs, onText, effort, baseUrl = 'https://ollama.com' }) {
   if (!key) throw new ProviderError('auth', 'Clé Ollama absente. Clique sur l’icône de clé en haut du chat.');
   const ctl = new AbortController();
   let timedOut = false, timer;
@@ -164,7 +205,9 @@ async function askOllama({ messages, model, key, signal, timeoutMs, onText, base
     const res = await fetch(`${baseUrl}/api/chat`, {
       method: 'POST', signal: ctl.signal, redirect: 'error',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, stream: true, messages: [{ role: 'system', content: SYSTEM }, ...messages] }),
+      // Ollama n'a pas de niveau « très fort » ; un modèle sans ce niveau prend son réglage par défaut.
+      body: JSON.stringify({ model, stream: true, ...(effort ? { think: effort === 'xhigh' ? 'high' : effort } : {}),
+        messages: [{ role: 'system', content: SYSTEM }, ...messages.map(({ role, content }) => ({ role, content }))] }),
     });
     if (!res.ok) {
       const body = (await res.text()).slice(0, 300);
@@ -185,12 +228,26 @@ async function askOllama({ messages, model, key, signal, timeoutMs, onText, base
     for await (const chunk of res.body) { arm(); buf += dec.decode(chunk, { stream: true }); const ls = buf.split('\n'); buf = ls.pop(); ls.forEach(line); }
     line(buf);
     if (!final) throw new ProviderError('error', 'Réponse interrompue.');
-    return { text, model, usage: { input: final.prompt_eval_count || 0, output: final.eval_count || 0 } };
+    const usage = { input: final.prompt_eval_count || 0, output: final.eval_count || 0 };
+    return { text, model, usage, context: usage.input ? { used: usage.input + usage.output } : undefined };
   } catch (e) {
     if (e instanceof ProviderError) throw e;
     if (signal && signal.aborted) throw new ProviderError('cancel', 'Arrêté');
     throw new ProviderError('error', timedOut ? 'Aucune réponse dans le délai prévu.' : `Ollama injoignable : ${e.cause?.message || e.message}`);
   } finally { clearTimeout(timer); if (signal) signal.removeEventListener('abort', abort); }
+}
+
+const contextSizes = new Map();
+async function ollamaContextSize(model, baseUrl = 'https://ollama.com') {
+  if (!contextSizes.has(model)) {
+    try {
+      const r = await fetch(`${baseUrl}/api/show`, { method: 'POST', redirect: 'error', body: JSON.stringify({ model }), headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(5000) });
+      const info = r.ok ? (await r.json()).model_info || {} : {};
+      const size = Object.entries(info).find(([k]) => k.endsWith('.context_length'))?.[1];
+      if (size) contextSizes.set(model, size);
+    } catch { /* taille inconnue : le compteur le dira */ }
+  }
+  return contextSizes.get(model);
 }
 
 // Modèle de décision : renvoie une option et ses probabilités, sans rédiger de texte.
@@ -254,4 +311,4 @@ async function antigravityUsage(cmd, cwd) {
   return doc;
 }
 
-module.exports = { askClaude, askAntigravity, askOllama, decideTier, listOllamaModels, listAntigravityModels, parseAntigravityModels, antigravityUsage, findExecutable, launch, kill, transcript, classifyError, ProviderError, LIMIT };
+module.exports = { SYSTEM, askClaude, askAntigravity, antigravityEffort, askOllama, ollamaContextSize, decideTier, listOllamaModels, listAntigravityModels, parseAntigravityModels, antigravityUsage, findExecutable, launch, kill, transcript, classifyError, ProviderError, LIMIT };

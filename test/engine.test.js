@@ -32,7 +32,7 @@ test('le premier service du niveau répond', async () => {
 
 test('quota atteint : le service est noté et le suivant prend le relais', async () => {
   const r = await run({}, { claude: 'limit' });
-  assert.deepEqual(r.providers, ['claude', 'antigravity']);
+  assert.deepEqual(r.providers, ['claude', 'codex']);
   assert.deepEqual(r.limits, ['claude']);
   assert.match(r.result.notes.join(), /limite atteinte/);
 });
@@ -52,7 +52,7 @@ test('tous en panne : l’erreur cite chacun', async () => {
 
 test('tous bloqués : aucun appel', async () => {
   const off = { blocked: true };
-  const r = await run({ status: { claude: off, antigravity: off, ollama: off } });
+  const r = await run({ status: { claude: off, antigravity: off, codex: off, ollama: off } });
   assert.deepEqual(r.providers, []);
   assert.match(r.error.message, /limite/);
 });
@@ -92,8 +92,8 @@ test('une IA désactivée n’est pas appelée, même après un échec', async (
   assert.deepEqual(r.providers, ['claude', 'antigravity']);
 });
 
-test('choisir à la main une IA désactivée ou pas encore branchée est refusé', async () => {
-  for (const options of [{ forced: 'claude', enabled: { claude: false } }, { forced: 'codex' }]) {
+test('choisir à la main une IA désactivée ou inconnue est refusé', async () => {
+  for (const options of [{ forced: 'claude', enabled: { claude: false } }, { forced: 'inconnue' }]) {
     const r = await run(options);
     assert.deepEqual(r.providers, []);
     assert.match(r.error.message, /pas activé/);
@@ -101,7 +101,7 @@ test('choisir à la main une IA désactivée ou pas encore branchée est refusé
 });
 
 test('aucune IA activée pour ce niveau : un message le dit', async () => {
-  const r = await run({ enabled: { claude: false, antigravity: false } });
+  const r = await run({ enabled: { claude: false, antigravity: false, codex: false } });
   assert.match(r.error.message, /Aucune IA activée/);
 });
 

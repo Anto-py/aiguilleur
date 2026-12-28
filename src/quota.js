@@ -82,7 +82,7 @@ class Quota {
 
   status(cfg) {
     const now = Date.now(), out = {};
-    for (const p of ['claude', 'antigravity', 'ollama']) {
+    for (const p of ['claude', 'antigravity', 'codex', 'ollama']) {
       const s = this.s(p);
       if (s.blockedUntil && s.blockedUntil <= now) delete s.blockedUntil;
       const current = Object.entries(s.windows || {}).filter(([, w]) => !w.reset || w.reset > now);
