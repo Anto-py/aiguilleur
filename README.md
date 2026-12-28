@@ -26,9 +26,7 @@ L'IA choisie ne fait pas que répondre : dans un dossier que tu approuves, elle 
 
 ## Installation
 
-Il n'y a pas encore de fichier prêt à télécharger : tu le fabriques sur ta machine, une fois.
-
-**1. Installe les outils** : [VSCodium](https://vscodium.com) 1.106 ou plus récent, [Node.js](https://nodejs.org) 22 ou plus récent (il apporte `npm`) et [git](https://git-scm.com/downloads).
+**1. Installe [VSCodium](https://vscodium.com)**, version 1.106 ou plus récente.
 
 **2. Installe au moins une IA** et connecte-la à ton compte. Pour un premier essai, une seule suffit. Celles qui manquent sont simplement sautées.
 
@@ -39,16 +37,7 @@ Il n'y a pas encore de fichier prêt à télécharger : tu le fabriques sur ta m
 | Codex | [page du projet](https://github.com/openai/codex) | `codex login` | 0.180.0 |
 | Ollama Cloud | une clé créée sur [ollama.com/settings/keys](https://ollama.com/settings/keys) ; pour agir sur tes fichiers, il faut aussi le programme `claude` | voir plus bas | |
 
-**3. Fabrique le fichier d'installation.** Dans le terminal, copie ces lignes une à une :
-
-```bash
-git clone https://github.com/Anto-py/aiguilleur.git
-cd aiguilleur
-npm ci --omit=optional
-npm run package
-```
-
-La première télécharge le projet dans un dossier `aiguilleur`, la deuxième y entre, la troisième récupère ce dont il a besoin, la dernière crée un fichier `aiguilleur-….vsix`. `--omit=optional` évite de télécharger des centaines de Mo : l'extension lance les programmes que tu as installés.
+**3. Télécharge l'extension** : sur la [page de la dernière version](https://github.com/Anto-py/aiguilleur/releases/latest), sous « Assets », prends le fichier `aiguilleur-….vsix`.
 
 **4. Installe-le dans VSCodium** : ouvre le panneau Extensions, clique sur `…`, puis « Installer depuis un VSIX », et choisis le fichier `aiguilleur-….vsix`. Recharge ensuite la fenêtre (palette de commandes, « Recharger la fenêtre »).
 
@@ -73,7 +62,7 @@ Tu peux ensuite remettre « Auto » : l'extension choisira l'IA à ta place.
 
 ## Mettre à jour ou retirer
 
-- **Mettre à jour** : dans le dossier `aiguilleur`, lance `git pull`, puis les deux dernières lignes de l'installation, et installe le nouveau fichier.
+- **Mettre à jour** : télécharge le nouveau fichier sur la [page de la dernière version](https://github.com/Anto-py/aiguilleur/releases/latest) et installe-le de la même façon. L'extension ne se met pas à jour seule.
 - **Retirer** : panneau Extensions, Aiguilleur, « Désinstaller ». Supprime d'abord tes conversations (bouton horloge) et ta clé Ollama (palette de commandes, « Aiguilleur : Supprimer la clé Ollama ») si tu ne veux pas les garder.
 
 ## Les réglages du bas
@@ -203,6 +192,19 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 - La conversation, code joint compris, est envoyée au service choisi. Après une bascule, le suivant la reçoit aussi.
 - En mode Auto, le texte de chaque question passe aussi par Ollama pour la décision, même si un autre service répond. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question. Avec un message de moins de 200 caractères, les 800 derniers caractères de la réponse précédente partent aussi, pour que le juge voie ce à quoi tu réponds ; ils peuvent reprendre des données lues dans tes fichiers.
 - Sans dossier approuvé, aucune IA n'agit : Claude sans outils, Antigravity en mode plan dans un dossier vide, Codex avec tout refusé.
+
+## Fabriquer le fichier soi-même
+
+Pour qui veut lire ou modifier le code. Il faut [git](https://git-scm.com/downloads) et [Node.js](https://nodejs.org) 22 ou plus récent :
+
+```bash
+git clone https://github.com/Anto-py/aiguilleur.git
+cd aiguilleur
+npm ci --omit=optional
+npm run package
+```
+
+`--omit=optional` évite de télécharger des centaines de Mo : l'extension lance les programmes que tu as installés.
 
 ## Licence
 
