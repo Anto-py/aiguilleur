@@ -1,4 +1,4 @@
-# Moteurs embarqués (700 Mo) : l'extension lance le claude installé. Codex n'est pas branché.
+# Moteurs embarqués (700 Mo) : l'extension lance les programmes claude et codex installés.
 node_modules/@anthropic-ai/claude-agent-sdk-*/**
 node_modules/@openai/**
 # Développement et pilotage

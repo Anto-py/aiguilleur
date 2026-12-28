@@ -1,15 +1,47 @@
 # Aiguilleur
 
-Un chat dans la barre latérale droite de VSCodium (`⌥⌘B` pour l'afficher ou la masquer). Chaque question part vers Ollama Cloud, Antigravity, Codex ou Claude Code selon sa difficulté et tes quotas.
+Un chat dans la barre latérale droite de VSCodium (`⌥⌘B` pour l'afficher ou la masquer). Chaque question part vers Ollama Cloud, Antigravity, Codex ou Claude Code selon sa difficulté et tes quotas. Dans un dossier approuvé, l'IA choisie agit sur tes fichiers.
 
-## Mise en route
+> **Projet personnel et jeune**, partagé tel quel. Essayé sur macOS avec VSCodium seulement ; VS Code, Windows et Linux ne sont pas testés.
 
-1. Installe le `.vsix` : Extensions > `…` > Installer depuis un VSIX.
-2. Connecte-toi une fois dans un terminal : `claude auth login`, `agy login`, `codex login`.
-3. Crée une clé sur ollama.com/settings/keys, puis clique sur l'icône de clé en haut du chat.
-4. Lance « Aiguilleur : Choisir les modèles Ollama » depuis la palette de commandes.
+## Avant de t'en servir
 
-Un service non configuré est simplement sauté.
+- **L'agent modifie des fichiers et lance des commandes.** Travaille dans un projet sous git, lis les demandes d'autorisation, et n'approuve que des dossiers de confiance.
+- **Tes questions et ton code partent vers des services en ligne** (voir « Confidentialité »). N'y mets pas de données personnelles, les tiennes ou celles d'autrui.
+- **Tu utilises tes propres comptes, à leurs conditions.** Pour Claude, Anthropic demande aux développeurs qui emploient son Agent SDK, comme ici, de passer par une clé d'API, tout en permettant à chacun de se connecter à Claude Code avec son abonnement ([page juridique](https://code.claude.com/docs/en/legal-and-compliance)). Cette extension se situe entre les deux : à toi de juger. Les conditions de Codex et d'Antigravity n'ont pas été vérifiées.
+- Aucun lien avec Anthropic, OpenAI, Google ni Ollama.
+
+## Ce qu'il te faut
+
+- VSCodium 1.106 ou plus récent.
+- Node.js 22 ou plus récent, avec `npm`.
+- Au moins une des IA ci-dessous. Une IA non configurée est simplement sautée.
+
+| IA | À installer et connecter | Essayée avec |
+|---|---|---|
+| Claude Code | programme `claude`, puis `claude auth login` | 2.1.358 |
+| Antigravity | programme `agy`, puis `agy login` | 1.6.4 |
+| Codex | programme `codex`, puis `codex login` | 0.180.0 |
+| Ollama Cloud | une clé créée sur ollama.com/settings/keys ; en agent, il faut aussi le programme `claude` | |
+
+Le modèle de décision d'Ollama demande un forfait payant ou des crédits. Sans lui, des règles locales trient les demandes.
+
+## Installation
+
+L'extension se construit sur ta machine :
+
+```bash
+git clone https://github.com/Anto-py/aiguilleur.git
+cd aiguilleur
+npm ci --omit=optional
+npm run package
+```
+
+`--omit=optional` évite de télécharger des centaines de Mo de moteurs : l'extension lance ceux que tu as installés.
+
+Puis, dans VSCodium : Extensions > `…` > Installer depuis un VSIX, et choisis le fichier `aiguilleur-….vsix` créé dans le dossier. Recharge la fenêtre.
+
+Pour Ollama : clique sur l'icône de clé en haut du chat, puis lance « Aiguilleur : Choisir les modèles Ollama » depuis la palette de commandes.
 
 ## Routage
 
@@ -88,3 +120,11 @@ Avec un dossier ouvert et approuvé, l'IA choisie agit sur ses fichiers.
 - La conversation, code joint compris, est envoyée au service choisi. Après une bascule, le suivant la reçoit aussi.
 - En mode Auto, le texte de chaque question passe aussi par Ollama pour la décision, même si un autre service répond. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question.
 - Sans dossier approuvé, aucune IA n'agit : Claude sans outils, Antigravity en mode plan dans un dossier vide, Codex avec tout refusé.
+
+## Licence
+
+[MIT](LICENSE.txt) pour le code de ce dépôt. Les paquets qu'il télécharge gardent leur propre licence ; le SDK d'Anthropic est sous « tous droits réservés ».
+
+---
+
+Par [Antonin Bareau](https://antoninbareau.eu).
