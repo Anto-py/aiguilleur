@@ -1,0 +1,173 @@
+'use strict';
+const vscode = require('vscode');
+const crypto = require('crypto');
+const path = require('path');
+const P = require('./providers');
+const { Quota } = require('./quota');
+const { answer } = require('./engine');
+
+const KEY = 'aiguilleur.ollamaKey';
+const cfg = () => {
+  const c = vscode.workspace.getConfiguration('aiguilleur');
+  return {
+    claudePath: c.get('claude.path'), claudeModel: c.get('claude.model'),
+    agyPath: c.get('antigravity.path'), agyModel: c.get('antigravity.model'),
+    small: c.get('ollama.smallModel'), large: c.get('ollama.largeModel'),
+    budget: c.get('ollama.monthlyBudgetUsd'), resetDay: c.get('ollama.resetDay'), prices: c.get('ollama.prices') || {},
+    decisionMode: c.get('decision.mode'), decisionModel: c.get('decision.model'),
+    reserve: c.get('reservePercent') / 100, timeoutMs: c.get('timeoutSeconds') * 1000,
+  };
+};
+
+class Chat {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.quota = new Quota(ctx.globalState);
+    this.items = ctx.workspaceState.get('chat') || [];
+    this.cwd = path.join(ctx.globalStorageUri.fsPath, 'vide');
+  }
+  post(m) { this.view?.webview.postMessage(m); }
+  async prepare() { await vscode.workspace.fs.createDirectory(vscode.Uri.file(this.cwd)); }
+
+  resolveWebviewView(view) {
+    this.view = view;
+    const media = vscode.Uri.joinPath(this.ctx.extensionUri, 'media');
+    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    const uri = (f) => view.webview.asWebviewUri(vscode.Uri.joinPath(media, f));
+    const nonce = crypto.randomBytes(16).toString('hex');
+    view.webview.html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}'">
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="${uri('chat.css')}"></head><body>
+<div id="quota" aria-label="Quotas"></div><main id="log" aria-live="polite"></main>
+<form id="form"><div id="chip" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question…" aria-label="Question"></textarea>
+<div class="bar"><select id="who" aria-label="Service"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="claude">Claude Code</option></select>
+<button type="button" id="attach" class="ghost" title="Joindre la sélection, ou le fichier ouvert">Joindre le code</button><button id="send" type="submit">Envoyer</button></div></form>
+<script nonce="${nonce}" src="${uri('chat.js')}"></script></body></html>`;
+    view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.post({ type: 'error', text: e.message })));
+    view.onDidDispose(() => { this.view = undefined; });
+  }
+
+  async onMessage(m) {
+    if (m.type === 'ready') { this.post({ type: 'load', items: this.items, busy: !!this.abort }); this.sendQuota(); this.refresh(); }
+    else if (m.type === 'ask') await this.ask(m);
+    else if (m.type === 'retry') await this.retry();
+    else if (m.type === 'stop') this.abort?.abort();
+    else if (m.type === 'attach') this.attach();
+    else if (m.type === 'copy') await vscode.env.clipboard.writeText(String(m.text));
+  }
+
+  attach() {
+    const ed = vscode.window.activeTextEditor || vscode.window.visibleTextEditors[0];
+    if (!ed) return this.post({ type: 'attached', error: 'Aucun fichier ouvert.' });
+    const sel = !ed.selection.isEmpty;
+    const code = ed.document.getText(sel ? ed.selection : undefined);
+    if (code.length > 50000) return this.post({ type: 'attached', error: 'Trop long (50 000 caractères au plus). Sélectionne un extrait.' });
+    this.post({ type: 'attached', name: path.basename(ed.document.fileName) + (sel ? ' (sélection)' : ''), lang: ed.document.languageId, code });
+  }
+
+  async ask({ text, file, forced }) {
+    if (this.abort || !String(text).trim()) return;
+    this.items.push({ role: 'user', text, file });
+    await this.run({ forced });
+  }
+  async retry() {
+    const last = this.items[this.items.length - 1];
+    if (this.abort || last?.role !== 'assistant') return;
+    this.items.pop();
+    this.post({ type: 'load', items: this.items });
+    await this.run({ minTier: last.tier });
+  }
+
+  async run({ forced, minTier }) {
+    const c = cfg();
+    const abort = (this.abort = new AbortController());
+    this.post({ type: 'busy', busy: true });
+    const user = this.items[this.items.length - 1];
+    const prev = this.items.slice(0, -1).reverse().find((i) => i.role === 'assistant');
+    const prevUser = this.items.slice(0, -1).reverse().find((i) => i.role === 'user');
+    const messages = this.items.map((i) => ({ role: i.role, content: i.file ? `${i.text}\n\nFichier ${i.file.name} :\n\`\`\`${i.file.lang}\n${i.file.code}\n\`\`\`` : i.text }));
+    try {
+      await this.prepare();
+      const status = this.quota.status(c);
+      const decide = c.decisionMode === 'modele' && !status.ollama.blocked ? async () => {
+        const d = await P.decideTier({ text: user.text, attached: user.file, previousQuestion: prevUser?.text, previousTier: prev?.tier,
+          model: c.decisionModel, key: await this.ctx.secrets.get(KEY), signal: abort.signal });
+        this.quota.addOllama(c.decisionModel, d.usage, c.resetDay);
+        return d;
+      } : undefined;
+      const r = await answer({ decide,
+        messages, text: user.text, attachedChars: user.file?.code.length || 0, previousTier: prev?.tier,
+        forced: forced || undefined, minTier, status, reserve: c.reserve,
+        emit: (e) => this.post(e),
+        onLimit: (p, at) => this.quota.block(p, at ? at * 1000 : undefined),
+        ask: (step, msgs, onText) => this.call(step, msgs, onText, c, abort.signal),
+      });
+      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: r.notes };
+      this.items.push(item);
+      this.post({ type: 'done', item });
+    } catch (e) {
+      this.items.pop(); // la question revient dans le champ de saisie
+      this.post({ type: 'load', items: this.items });
+      this.post({ type: 'error', text: e.kind === 'cancel' ? 'Arrêté.' : e.message, restore: user });
+    } finally {
+      this.abort = undefined;
+      this.post({ type: 'busy', busy: false });
+      await this.ctx.workspaceState.update('chat', this.items.slice(-60));
+      this.sendQuota();
+      this.refresh();
+    }
+  }
+
+  async call(step, messages, onText, c, signal) {
+    const base = { messages, onText, signal, cwd: this.cwd, timeoutMs: c.timeoutMs };
+    let r;
+    if (step.provider === 'claude') {
+      let overage = false;
+      r = await P.askClaude({ ...base, cmd: c.claudePath, model: c.claudeModel, onQuota: (i) => {
+        this.quota.fromClaude(i);
+        if (i.isUsingOverage && !overage) { overage = true; vscode.window.showWarningMessage('Aiguilleur : Claude puise dans ton usage supplémentaire payant. Le mode Auto l’évite jusqu’à la remise à zéro.'); }
+      } });
+      if (overage) return r;
+    } else if (step.provider === 'antigravity') r = await P.askAntigravity({ ...base, cmd: c.agyPath, model: c.agyModel });
+    else {
+      r = await P.askOllama({ ...base, model: step.size === 'small' ? c.small : c.large, key: await this.ctx.secrets.get(KEY) });
+      this.quota.addOllama(r.model, r.usage, c.resetDay);
+    }
+    this.quota.unblock(step.provider);
+    return r;
+  }
+
+  async refresh() {
+    const c = cfg();
+    try { await this.prepare(); this.quota.fromAntigravity(await P.antigravityUsage(c.agyPath, this.cwd), c.agyModel); } catch { /* agy absent ou trop ancien */ }
+    this.sendQuota();
+  }
+  sendQuota() { this.post({ type: 'quota', status: this.quota.status(cfg()) }); }
+  newChat() { this.abort?.abort(); this.items = []; this.ctx.workspaceState.update('chat', []); this.post({ type: 'load', items: [] }); }
+}
+
+async function activate(ctx) {
+  const chat = new Chat(ctx);
+  const reg = (id, fn) => ctx.subscriptions.push(vscode.commands.registerCommand(id, fn));
+  ctx.subscriptions.push(vscode.window.registerWebviewViewProvider('aiguilleur.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
+  ctx.subscriptions.push({ dispose: () => chat.abort?.abort() });
+  reg('aiguilleur.newChat', () => chat.newChat());
+  reg('aiguilleur.refresh', () => chat.refresh());
+  reg('aiguilleur.setKey', async () => {
+    const k = await vscode.window.showInputBox({ title: 'Clé Ollama', prompt: 'À créer sur ollama.com/settings/keys. Elle reste dans le stockage sécurisé de l’éditeur.', password: true, ignoreFocusOut: true });
+    if (k?.trim()) { await ctx.secrets.store(KEY, k.trim()); chat.quota.unblock('ollama'); vscode.window.showInformationMessage('Clé Ollama enregistrée.'); }
+  });
+  reg('aiguilleur.clearKey', async () => { await ctx.secrets.delete(KEY); vscode.window.showInformationMessage('Clé Ollama supprimée.'); });
+  reg('aiguilleur.pickModels', async () => {
+    try {
+      const models = await P.listOllamaModels(await ctx.secrets.get(KEY));
+      const conf = vscode.workspace.getConfiguration('aiguilleur');
+      for (const [k, title] of [['ollama.smallModel', 'Modèle pour les tâches simples'], ['ollama.largeModel', 'Modèle pour les tâches plus lourdes']]) {
+        const m = await vscode.window.showQuickPick(models, { title, placeHolder: `Actuel : ${conf.get(k)}` });
+        if (!m) return;
+        await conf.update(k, m, vscode.ConfigurationTarget.Global);
+      }
+    } catch (e) { vscode.window.showErrorMessage(`Liste des modèles indisponible : ${e.message}`); }
+  });
+}
+module.exports = { activate, deactivate() {} };

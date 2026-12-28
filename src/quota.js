@@ -1,0 +1,91 @@
+'use strict';
+// Garde ce qu'on sait des limites de chaque service.
+
+class Quota {
+  constructor(store) { this.store = store; this.d = store.get('quota') || {}; }
+  save() { return this.store.update('quota', this.d); }
+  s(p) { return (this.d[p] = this.d[p] || {}); }
+
+  block(p, resetsAtMs) {
+    const inOneHour = Date.now() + 3600e3; // réessai si le service ne dit pas quand il revient
+    this.s(p).blockedUntil = resetsAtMs && resetsAtMs > Date.now() ? resetsAtMs : inOneHour;
+    this.save();
+  }
+  unblock(p) { delete this.s(p).blockedUntil; this.save(); }
+
+  fromClaude(i) {
+    const s = this.s('claude');
+    const reset = i.resetsAt ? i.resetsAt * 1000 : undefined;
+    if (typeof i.utilization === 'number') {
+      const u = i.utilization > 1 ? i.utilization / 100 : i.utilization;
+      s.windows = { ...s.windows, [i.rateLimitType || 'limite']: { remaining: Math.max(0, 1 - u), reset } };
+    }
+    if (i.status === 'rejected' || i.isUsingOverage) this.block('claude', reset);
+    this.save();
+  }
+
+  fromAntigravity(doc, model) {
+    const groups = doc?.command?.data?.groups;
+    if (!Array.isArray(groups) || !groups.length) return false;
+    const third = /claude|gpt/i;
+    const wanted = groups.find((g) => third.test(model || '') === third.test(g.name || JSON.stringify(g.buckets || ''))) || groups[0];
+    const w = {};
+    for (const b of wanted.buckets || []) {
+      if (b.disabled || typeof b.remaining_fraction !== 'number') continue;
+      const t = Date.parse(b.reset_time);
+      w[b.window || b.name || b.id] = { remaining: b.remaining_fraction, reset: Number.isNaN(t) ? undefined : t };
+    }
+    const s = this.s('antigravity');
+    s.windows = w;
+    const empty = Object.values(w).filter((x) => x.remaining <= 0);
+    if (empty.length) this.block('antigravity', Math.max(...empty.map((x) => x.reset || 0)));
+    else if (Object.keys(w).length) delete s.blockedUntil;
+    this.save();
+    return true;
+  }
+
+  static periodStart(day, now = new Date()) {
+    const at = (y, m) => new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
+    const cur = at(now.getFullYear(), now.getMonth());
+    return (cur <= now ? cur : at(now.getFullYear(), now.getMonth() - 1)).getTime();
+  }
+
+  addOllama(model, u, day) {
+    const s = this.s('ollama'), start = Quota.periodStart(day);
+    if (s.period !== start) { s.period = start; s.tokens = {}; }
+    const t = (s.tokens[model] = s.tokens[model] || [0, 0]);
+    t[0] += u.input; t[1] += u.output;
+    this.save();
+  }
+
+  ollamaSpend(prices, day) {
+    const s = this.s('ollama');
+    const tokens = s.period === Quota.periodStart(day) ? s.tokens : {};
+    let usd = 0, total = 0, complete = true;
+    for (const [m, [i, o]] of Object.entries(tokens || {})) {
+      total += i + o;
+      if (prices[m]) usd += (i * prices[m][0] + o * prices[m][1]) / 1e6; else complete = false;
+    }
+    return { usd, total, complete };
+  }
+
+  status(cfg) {
+    const now = Date.now(), out = {};
+    for (const p of ['claude', 'antigravity', 'ollama']) {
+      const s = this.s(p);
+      if (s.blockedUntil && s.blockedUntil <= now) delete s.blockedUntil;
+      const live = Object.entries(s.windows || {}).filter(([, w]) => !w.reset || w.reset > now);
+      const o = { blocked: !!s.blockedUntil, until: s.blockedUntil };
+      if (live.length) {
+        const [name, w] = live.reduce((a, b) => (b[1].remaining < a[1].remaining ? b : a));
+        Object.assign(o, { remaining: w.remaining, window: name, reset: w.reset });
+      }
+      out[p] = o;
+    }
+    const sp = this.ollamaSpend(cfg.prices, cfg.resetDay);
+    Object.assign(out.ollama, { tokens: sp.total });
+    if (sp.total && sp.complete && cfg.budget > 0) Object.assign(out.ollama, { usd: sp.usd, remaining: Math.max(0, 1 - sp.usd / cfg.budget) });
+    return out;
+  }
+}
+module.exports = { Quota };

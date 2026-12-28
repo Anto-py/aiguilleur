@@ -1,0 +1,218 @@
+{
+  "name": "aiguilleur",
+  "displayName": "Aiguilleur",
+  "description": "Chat qui répartit les questions entre Claude Code, Antigravity et Ollama Cloud selon la difficulté et les quotas.",
+  "version": "0.2.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./src/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "package": "vsce package --allow-missing-repository"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "aiguilleur",
+          "title": "Aiguilleur",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "aiguilleur": [
+        {
+          "type": "webview",
+          "id": "aiguilleur.chat",
+          "name": "Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "aiguilleur.setKey",
+        "title": "Aiguilleur : Enregistrer la clé Ollama",
+        "icon": "$(key)"
+      },
+      {
+        "command": "aiguilleur.clearKey",
+        "title": "Aiguilleur : Supprimer la clé Ollama"
+      },
+      {
+        "command": "aiguilleur.pickModels",
+        "title": "Aiguilleur : Choisir les modèles Ollama"
+      },
+      {
+        "command": "aiguilleur.refresh",
+        "title": "Aiguilleur : Actualiser les quotas",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "aiguilleur.newChat",
+        "title": "Aiguilleur : Nouvelle conversation",
+        "icon": "$(add)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "aiguilleur.newChat",
+          "when": "view == aiguilleur.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "aiguilleur.refresh",
+          "when": "view == aiguilleur.chat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "aiguilleur.setKey",
+          "when": "view == aiguilleur.chat",
+          "group": "navigation@3"
+        },
+        {
+          "command": "aiguilleur.pickModels",
+          "when": "view == aiguilleur.chat",
+          "group": "2_x"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Aiguilleur",
+      "properties": {
+        "aiguilleur.claude.path": {
+          "type": "string",
+          "default": "claude",
+          "scope": "machine",
+          "description": "Commande ou chemin complet de Claude Code."
+        },
+        "aiguilleur.claude.model": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Modèle Claude (opus, sonnet…). Vide : modèle par défaut du compte."
+        },
+        "aiguilleur.antigravity.path": {
+          "type": "string",
+          "default": "agy",
+          "scope": "machine",
+          "description": "Commande ou chemin complet du CLI Antigravity."
+        },
+        "aiguilleur.antigravity.model": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Identifiant donné par « agy models ». Vide : modèle par défaut."
+        },
+        "aiguilleur.ollama.smallModel": {
+          "type": "string",
+          "default": "gemma4:31b",
+          "scope": "machine",
+          "description": "Modèle Ollama Cloud pour les tâches simples."
+        },
+        "aiguilleur.ollama.largeModel": {
+          "type": "string",
+          "default": "deepseek-v4-pro",
+          "scope": "machine",
+          "description": "Modèle Ollama Cloud pour les tâches plus lourdes."
+        },
+        "aiguilleur.ollama.monthlyBudgetUsd": {
+          "type": "number",
+          "default": 60,
+          "minimum": 0,
+          "scope": "machine",
+          "description": "Crédits mensuels de ton forfait. Utilisés seulement si les prix sont renseignés."
+        },
+        "aiguilleur.ollama.resetDay": {
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 31,
+          "scope": "machine",
+          "description": "Jour du mois où tes crédits Ollama sont remis à zéro."
+        },
+        "aiguilleur.ollama.prices": {
+          "type": "object",
+          "default": {
+            "gemma4:31b": [
+              0.14,
+              0.4
+            ],
+            "deepseek-v4-pro": [
+              1.32,
+              3.96
+            ],
+            "clef": [
+              0.24,
+              0
+            ],
+            "clef-2": [
+              0.24,
+              0
+            ]
+          },
+          "scope": "machine",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "markdownDescription": "Prix en dollars par million de tokens, `[entrée, sortie]`. Exemple : `{ \"mon-modele\": [1, 3] }`."
+        },
+        "aiguilleur.reservePercent": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "maximum": 90,
+          "scope": "machine",
+          "description": "En mode Auto, un service passe en dernier recours quand il lui reste moins que ce pourcentage."
+        },
+        "aiguilleur.timeoutSeconds": {
+          "type": "number",
+          "default": 300,
+          "minimum": 10,
+          "scope": "machine",
+          "description": "Abandon après ce délai sans aucun signe du service."
+        },
+        "aiguilleur.decision.mode": {
+          "type": "string",
+          "enum": [
+            "modele",
+            "regles"
+          ],
+          "enumDescriptions": [
+            "Un modèle de décision d'Ollama Cloud juge la difficulté. Les règles prennent le relais s'il ne répond pas.",
+            "Mots-clés, longueur et présence de code. Rien n'est envoyé pour décider."
+          ],
+          "default": "modele",
+          "scope": "machine",
+          "description": "Qui juge la difficulté en mode Auto."
+        },
+        "aiguilleur.decision.model": {
+          "type": "string",
+          "default": "clef",
+          "scope": "machine",
+          "description": "Modèle de décision Ollama Cloud (clef ou clef-2)."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.120.1",
+    "@agentclientprotocol/codex-acp": "2.18.0"
+  }
+}

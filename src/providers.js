@@ -1,0 +1,239 @@
+'use strict';
+// Parle aux trois services. Aucun jeton de Claude Code ou d'Antigravity n'est lu :
+// on lance les programmes officiels, qui gèrent eux-mêmes leur connexion.
+
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const WIN = process.platform === 'win32';
+const SYSTEM = 'Tu es un assistant de programmation dans un chat. Reponds dans la langue de la question, directement et en Markdown. Tu ne modifies aucun fichier et ne lances aucune commande : tu proposes du code a copier.';
+const LIMIT = /(usage|rate|session|weekly|5-hour|spend\w*|monthly) limit|limit reached|hit your .{0,40}limit|quota (reached|exceeded|exhausted)|resource.?exhausted|insufficient (credits|balance)|out of credits|\b429\b/i;
+const AUTH = /authentication error|not signed in|not logged in|please run \/login|authentication required|unauthorized|not signed in|invalid api key/i;
+
+class ProviderError extends Error {
+  constructor(kind, message, extra = {}) { super(message); this.kind = kind; Object.assign(this, extra); }
+}
+const classifyError = (msg) => new ProviderError(LIMIT.test(msg) ? 'limit' : AUTH.test(msg) ? 'auth' : 'error', msg.trim().slice(0, 400) || 'erreur inconnue');
+
+function findExecutable(cmd) {
+  if (path.isAbsolute(cmd)) return fs.existsSync(cmd) ? cmd : null;
+  if (/[\\/]/.test(cmd)) return null; // pas de chemin relatif : il dépendrait du dossier ouvert
+  const home = os.homedir();
+  const dirs = [...(process.env.PATH || '').split(path.delimiter).filter((d) => path.isAbsolute(d)),
+    path.join(home, '.local', 'bin'), path.join(home, 'bin'), '/opt/homebrew/bin', '/usr/local/bin',
+    ...(WIN ? [path.join(home, 'AppData', 'Roaming', 'npm')] : [])];
+  const exts = WIN ? ['.exe', '.cmd'] : [''];
+  for (const d of dirs) for (const e of exts) {
+    const p = path.join(d, cmd + (cmd.toLowerCase().endsWith(e) ? '' : e));
+    try { if (fs.statSync(p).isFile()) { if (!WIN) fs.accessSync(p, fs.constants.X_OK); return p; } } catch { /* suivant */ }
+  }
+  return null;
+}
+
+function childEnv() {
+  const env = { ...process.env };
+  // Sans ça, Claude Code facturerait la clé API au lieu d'utiliser l'abonnement.
+  delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+
+function launch(cmd, args, cwd) {
+  const exe = findExecutable(cmd);
+  if (!exe) throw new ProviderError('missing', `« ${cmd} » est introuvable. Installe-le ou indique son chemin complet dans les réglages.`);
+  const opt = { cwd, env: childEnv(), windowsHide: true, detached: !WIN };
+  if (/\.(cmd|bat)$/i.test(exe)) {
+    const q = (s) => `"${s}"`;
+    return spawn([exe, ...args].map(q).join(' '), [], { ...opt, shell: true });
+  }
+  return spawn(exe, args, opt);
+}
+
+function kill(child) {
+  if (child.exitCode !== null || child.signalCode || !child.pid) return;
+  try {
+    if (WIN) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {});
+    else process.kill(-child.pid, 'SIGTERM');
+  } catch { child.kill(); }
+}
+
+const checkModel = (m) => {
+  if (m && !/^[\w.:\/\[\]-]+$/.test(m)) throw new ProviderError('error', `Nom de modèle invalide : ${m}`);
+  return m;
+};
+
+// Lance un CLI qui écrit une ligne JSON par événement.
+function runJsonLines({ cmd, args, cwd, input, keepStdin, signal, timeoutMs, onEvent }) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) return reject(new ProviderError('cancel', 'Arrêté'));
+    let child;
+    try { child = launch(cmd, args, cwd); } catch (e) { return reject(e); }
+    let buf = '', err = '', done = false, timer;
+    const finish = (fn, v) => {
+      if (done) return;
+      done = true; clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', abort);
+      fn(v);
+    };
+    const abort = () => { kill(child); finish(reject, new ProviderError('cancel', 'Arrêté')); };
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { kill(child); finish(reject, new ProviderError('error', 'Aucune réponse dans le délai prévu.')); }, timeoutMs); };
+    if (signal) signal.addEventListener('abort', abort, { once: true });
+    arm();
+    const line = (l) => {
+      if (!l.trim() || done) return;
+      let ev; try { ev = JSON.parse(l); } catch { return; }
+      try { if (onEvent(ev) === 'end') child.stdin.end(); } catch (e) { kill(child); finish(reject, e); }
+    };
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => { arm(); buf += d; const ls = buf.split('\n'); buf = ls.pop(); ls.forEach(line); });
+    child.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+    child.on('error', (e) => finish(reject, new ProviderError('missing', e.message)));
+    child.on('close', (code) => { line(buf); finish(resolve, { code, stderr: err }); });
+    child.stdin.on('error', () => {});
+    child.stdin.write(input);
+    if (!keepStdin) child.stdin.end();
+  });
+}
+
+function transcript(messages) {
+  const last = messages[messages.length - 1].content;
+  const prev = messages.slice(0, -1);
+  if (!prev.length) return last;
+  const h = prev.map((m) => `${m.role === 'user' ? 'Utilisateur' : 'Assistant'} :\n${m.content}`).join('\n\n');
+  return `Conversation jusqu'ici :\n\n${h}\n\n---\nNouvelle question, à laquelle tu réponds :\n\n${last}`;
+}
+
+async function askClaude({ messages, model, cmd, cwd, signal, timeoutMs, onText, onQuota }) {
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt', SYSTEM];
+  if (checkModel(model)) args.push('--model', model);
+  let text = '', result, used = model, rejected;
+  const out = await runJsonLines({ cmd, args, cwd, signal, timeoutMs, input: transcript(messages), onEvent(ev) {
+    if (ev.type === 'system' && ev.subtype === 'init') used = ev.model || used;
+    else if (ev.type === 'rate_limit_event' && ev.rate_limit_info) {
+      const i = ev.rate_limit_info;
+      if (i.status === 'rejected' && !i.isUsingOverage) rejected = i;
+      onQuota && onQuota(i);
+    } else if (ev.type === 'stream_event' && ev.event?.type === 'content_block_delta' && ev.event.delta?.type === 'text_delta') {
+      text += ev.event.delta.text; onText(ev.event.delta.text);
+    } else if (ev.type === 'result') result = ev;
+  } });
+  if (!result || result.is_error || result.subtype !== 'success') {
+    const e = classifyError(String(result?.result || result?.errors?.join(' ') || out.stderr || `code de sortie ${out.code}`));
+    if (rejected) { e.kind = 'limit'; e.resetsAt = rejected.resetsAt; }
+    throw e;
+  }
+  if (!text && result.result) { text = result.result; onText(text); }
+  return { text, model: used };
+}
+
+async function askAntigravity({ messages, model, cmd, cwd, signal, timeoutMs, onText }) {
+  // --mode plan + --sandbox + dossier vide : pas d'accès au projet.
+  const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan', '--sandbox'];
+  if (checkModel(model)) args.push('--model', model);
+  let text = '', result, used = model;
+  const input = JSON.stringify({ event: 'user', message: { content: `${SYSTEM}\n\n${transcript(messages)}` } }) + '\n';
+  const out = await runJsonLines({ cmd, args, cwd, signal, timeoutMs, input, keepStdin: true, onEvent(raw) {
+    // La doc ne précise pas si les champs sont à plat ou sous une clé : on accepte les deux.
+    const type = raw.event || raw.type;
+    const ev = { ...raw, ...(typeof raw[type] === 'object' ? raw[type] : {}), ...(raw.payload || raw.data || {}) };
+    if (type === 'init') used = ev.model || used;
+    else if (type === 'step_update' && ev.text_delta && (!ev.step_type || ev.step_type === 'agent_response')) { text += ev.text_delta; onText(ev.text_delta); }
+    else if (type === 'result') { result = ev; return 'end'; }
+  } });
+  if (!result || (result.status && result.status !== 'SUCCESS')) {
+    const er = result?.error;
+    throw classifyError(String((er && (er.message || (typeof er === 'string' ? er : JSON.stringify(er)))) || out.stderr || `code de sortie ${out.code}`));
+  }
+  if (!text && result.response) { text = result.response; onText(text); }
+  if (!text) throw new ProviderError('error', out.stderr.trim().slice(0, 400) || 'Réponse vide.');
+  return { text, model: used || 'modèle par défaut' };
+}
+
+async function askOllama({ messages, model, key, signal, timeoutMs, onText, baseUrl = 'https://ollama.com' }) {
+  if (!key) throw new ProviderError('auth', 'Clé Ollama absente. Clique sur l’icône de clé en haut du chat.');
+  const ctl = new AbortController();
+  let timedOut = false, timer;
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs); };
+  const abort = () => ctl.abort();
+  if (signal) { if (signal.aborted) ctl.abort(); signal.addEventListener('abort', abort, { once: true }); }
+  arm();
+  try {
+    const res = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST', signal: ctl.signal, redirect: 'error',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model, stream: true, messages: [{ role: 'system', content: SYSTEM }, ...messages] }),
+    });
+    if (!res.ok) {
+      const body = (await res.text()).slice(0, 300);
+      if (res.status === 402 || res.status === 429) throw new ProviderError('limit', body || 'Limite Ollama atteinte');
+      if (res.status === 401) throw new ProviderError('auth', 'Clé Ollama refusée.');
+      throw classifyError(`Ollama ${res.status} : ${body}`);
+    }
+    let buf = '', text = '', final;
+    const dec = new TextDecoder();
+    const line = (l) => {
+      if (!l.trim()) return;
+      const ev = JSON.parse(l);
+      if (ev.error) throw classifyError(String(ev.error));
+      const d = ev.message?.content;
+      if (d) { text += d; onText(d); }
+      if (ev.done) final = ev;
+    };
+    for await (const chunk of res.body) { arm(); buf += dec.decode(chunk, { stream: true }); const ls = buf.split('\n'); buf = ls.pop(); ls.forEach(line); }
+    line(buf);
+    if (!final) throw new ProviderError('error', 'Réponse interrompue.');
+    return { text, model, usage: { input: final.prompt_eval_count || 0, output: final.eval_count || 0 } };
+  } catch (e) {
+    if (e instanceof ProviderError) throw e;
+    if (signal && signal.aborted) throw new ProviderError('cancel', 'Arrêté');
+    throw new ProviderError('error', timedOut ? 'Aucune réponse dans le délai prévu.' : `Ollama injoignable : ${e.cause?.message || e.message}`);
+  } finally { clearTimeout(timer); if (signal) signal.removeEventListener('abort', abort); }
+}
+
+// Modèle de décision : renvoie une option et ses probabilités, sans rédiger de texte.
+async function decideTier({ text, attached, previousQuestion, previousTier, model, key, signal, timeoutMs = 5000, baseUrl = 'https://ollama.com' }) {
+  if (!key) throw new ProviderError('auth', 'clé Ollama absente');
+  const t = String(text);
+  const state = { question: t.length > 6000 ? `${t.slice(0, 4000)}\n[…]\n${t.slice(-2000)}` : t };
+  if (attached) state.attached_code = `${attached.lang}, ${attached.code.length} characters (content not shown)`;
+  if (previousTier) Object.assign(state, { previous_question: String(previousQuestion).slice(0, 1000), previous_difficulty: previousTier });
+  const limit = AbortSignal.timeout(timeoutMs);
+  const res = await fetch(`${baseUrl}/v1/systemone`, {
+    method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, limit]) : limit,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model, state, questions: { tier: { type: 'choice',
+      instructions: 'How capable must an AI model be to answer `question` correctly? Judge the reasoning needed, not the length. If it only makes sense as a follow-up, take the previous question into account.',
+      criteria: {
+        simple: 'A small model is enough: definition, translation, syntax reminder, rewording, small talk, well-known fact.',
+        moyenne: 'Needs a competent model: write or explain an ordinary function, a routine fix, a usual comparison.',
+        difficile: 'Needs the best model: architecture, subtle bug, concurrency, security, proof, large refactoring, multi-step reasoning, or a short question with a deep or counter-intuitive answer.',
+      } } } }),
+  });
+  if (!res.ok) throw new ProviderError('error', `Ollama ${res.status}`);
+  const j = await res.json(), a = j.answers?.tier;
+  if (!['simple', 'moyenne', 'difficile'].includes(a?.choice)) throw new ProviderError('error', 'réponse inattendue');
+  const p = a.probabilities || {};
+  let tier = a.choice;
+  // Dans le doute, mieux vaut un modèle trop fort que trop faible.
+  if (tier === 'simple' && (p.moyenne || 0) + (p.difficile || 0) >= 0.4) tier = 'moyenne';
+  else if (tier === 'moyenne' && p.difficile >= 0.35) tier = 'difficile';
+  const pct = typeof p[a.choice] === 'number' ? ` à ${Math.round(p[a.choice] * 100)} %` : '';
+  const reasons = [tier === a.choice ? `jugée par ${model}${pct}` : `${model} hésitait (${a.choice}${pct}), niveau relevé`];
+  return { tier, reasons, usage: { input: j.usage?.input_tokens || 0, output: j.usage?.output_tokens || 0 } };
+}
+
+async function listOllamaModels(key) {
+  const r = await fetch('https://ollama.com/api/tags', { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`Ollama ${r.status}`);
+  return ((await r.json()).models || []).map((m) => m.name || m.model).filter(Boolean).sort();
+}
+
+async function antigravityUsage(cmd, cwd) {
+  let doc;
+  await runJsonLines({ cmd, args: ['usage', '--json'], cwd, input: '', timeoutMs: 20000, onEvent(e) { doc = e; } });
+  return doc;
+}
+
+module.exports = { askClaude, askAntigravity, askOllama, decideTier, listOllamaModels, antigravityUsage, findExecutable, ProviderError, LIMIT };
