@@ -92,8 +92,10 @@ function quota(st, services) {
     const d = el('div', s.blocked ? 'off' : pct !== null && pct < 20 ? 'low' : ''), m = el('div', 'meter'), i = el('i');
     i.style.width = (pct ?? 0) + '%'; m.append(i);
     let label = s.blocked ? `Bloqué jusqu’à ${when(s.until)}` : pct !== null ? `${pct} % restant` : 'Quota inconnu';
+    const families = Object.entries(s.models || {}).filter(([, m]) => m.blocked).map(([f]) => f);
     if (p === 'ollama' && !s.blocked && pct === null && s.tokens) label = `${Math.round(s.tokens / 1000)} k tokens`;
     if (s.reset && !s.blocked) d.title = `Remise à zéro : ${when(s.reset)}`;
+    if (!s.blocked && families.length) label += ` · ${families.join(', ')} bloqué`;
     d.append(el('b', '', NAMES[p]), m, el('span', '', label)); q.append(d);
   }
 }

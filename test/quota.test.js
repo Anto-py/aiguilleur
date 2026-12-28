@@ -83,3 +83,22 @@ test('Ollama : un modèle sans prix connu empêche d’annoncer un reste', () =>
   q.addOllama('inconnu', { input: 10, output: 10 }, 1);
   assert.equal(q.status(cfg).ollama.remaining, undefined);
 });
+
+test('une limite propre à Opus ne bloque pas tout Claude, et se lève après un succès d’Opus', () => {
+  const q = new Quota(store());
+  q.fromClaude({ status: 'rejected', rateLimitType: 'seven_day_opus' });
+  assert.equal(q.status(cfg).claude.blocked, false);
+  assert.equal(q.status(cfg).claude.models.opus.blocked, true);
+  q.unblock('claude', 'haiku');
+  assert.equal(q.status(cfg).claude.models.opus.blocked, true);
+  q.unblock('claude', 'opus');
+  assert.equal(q.status(cfg).claude.models?.opus, undefined);
+});
+
+test('l’usure du quota Opus ne compte pas pour les autres modèles', () => {
+  const q = new Quota(store());
+  q.fromClaude({ utilization: 0.97, rateLimitType: 'seven_day_opus' });
+  const s = q.status(cfg).claude;
+  assert.equal(s.remaining, undefined);
+  assert.ok(s.models.opus.remaining < 0.1);
+});

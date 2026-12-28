@@ -3,14 +3,26 @@
 
 const TIERS = ['simple', 'moyenne', 'difficile'];
 
-// Ordre d'essai par défaut. Les réglages de l'extension peuvent le remplacer.
+// Ordre d'essai par défaut, en « ia » ou « ia:modèle ». Les réglages peuvent le remplacer.
+// « ollama » seul prend le petit modèle pour le simple, le gros pour le reste.
 const ORDER = {
-  simple: ['ollama', 'antigravity', 'codex', 'claude'],
-  moyenne: ['antigravity', 'codex', 'ollama', 'claude'],
-  difficile: ['claude', 'codex', 'antigravity'],
+  simple: ['ollama:inkling-2-small', 'antigravity:gemini-4-neon-low', 'claude:haiku'],
+  moyenne: ['antigravity:gemini-4-neon-medium', 'claude:sonnet', 'ollama'],
+  difficile: ['claude:opus', 'antigravity:gemini-4-neon-high', 'claude:sonnet'],
 };
-// Codex figure déjà dans les réglages, mais rien ne sait encore l'appeler (étape 4 du plan).
+// Codex n'est pas encore appelable (étape 4 du plan) : ses entrées sont ignorées.
 const USABLE = ['ollama', 'antigravity', 'claude'];
+
+// La coupure se fait au premier « : », les noms de modèles Ollama en contiennent.
+function parseEntry(entry) {
+  const [provider, ...rest] = String(entry).trim().split(':');
+  return { provider, model: rest.join(':') || undefined };
+}
+// Familles qui ont leur propre limite chez Claude.
+const family = (model) => /opus|sonnet/i.exec(model || '')?.[0].toLowerCase();
+// Les modèles Claude servis par Antigravity sont écartés.
+const excluded = (provider, model) => provider === 'antigravity' && /^claude/i.test(model || '');
+const label = ({ provider, model }) => (model ? `${provider} (${model})` : provider);
 
 const HARD = [
   [/architect|conception (d|g)|system design/, 'architecture'],
@@ -50,28 +62,36 @@ function classify(text, opts = {}) {
   return { tier: TIERS[level], reasons };
 }
 
-// Les IA que les réglages autorisent pour ce niveau, dans l'ordre voulu.
+// Ce que les réglages autorisent pour ce niveau, dans l'ordre voulu.
 function candidates(tier, { order, enabled = {} } = {}) {
   const list = Array.isArray(order?.[tier]) ? order[tier] : ORDER[tier];
-  return [...new Set(list)].filter((p) => USABLE.includes(p) && enabled[p] !== false);
+  const seen = new Set();
+  return list.map(parseEntry).filter(({ provider, model }) => {
+    const key = `${provider}:${model || ''}`;
+    if (seen.has(key) || !USABLE.includes(provider) || enabled[provider] === false || excluded(provider, model)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
-// status : { [service]: { blocked: bool, remaining: 0..1 | undefined } }
-// prefs : { order: { [niveau]: [service] }, enabled: { [service]: bool } }
+// status : { [service]: { blocked, remaining, models: { [famille]: { blocked, remaining } } } }
+// prefs : { order: { [niveau]: [entrée] }, enabled: { [service]: bool } }
 function plan(tier, status = {}, reserve = 0.1, prefs) {
   const size = tier === 'simple' ? 'small' : 'large';
-  const all = candidates(tier, prefs).map((provider) => ({ provider, size: provider === 'ollama' ? size : undefined }));
+  const all = candidates(tier, prefs).map((c) => ({ ...c, size: c.provider === 'ollama' ? size : undefined }));
   const st = (r) => status[r.provider] || {};
-  const open = all.filter((r) => !st(r).blocked);
-  const low = (r) => st(r).remaining !== undefined && st(r).remaining < reserve;
+  const own = (r) => st(r).models?.[family(r.model)] || {};
+  const blocked = (r) => !!(st(r).blocked || own(r).blocked);
+  const low = (r) => [st(r).remaining, own(r).remaining].some((x) => x !== undefined && x < reserve);
+  const open = all.filter((r) => !blocked(r));
   const steps = [...open.filter((r) => !low(r)), ...open.filter(low)];
   const notes = [];
   if (steps[0] !== all[0]) {
-    notes.push(st(all[0]).blocked ? `${all[0].provider} : limite atteinte` : `${all[0].provider} : quota presque épuisé`);
+    notes.push(blocked(all[0]) ? `${label(all[0])} : limite atteinte` : `${label(all[0])} : quota presque épuisé`);
   }
   return { steps, notes };
 }
 
 function stronger(tier) { return TIERS[Math.min(TIERS.indexOf(tier) + 1, 2)]; }
 
-module.exports = { classify, plan, candidates, stronger, ORDER, USABLE, TIERS };
+module.exports = { classify, plan, candidates, stronger, parseEntry, family, excluded, ORDER, USABLE, TIERS };

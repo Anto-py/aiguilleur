@@ -15,11 +15,11 @@ Un service non configuré est simplement sauté.
 
 | Tâche | Ordre d'essai par défaut |
 |---|---|
-| Simple | Ollama (petit modèle), Antigravity, Codex, Claude Code |
-| Moyenne | Antigravity, Codex, Ollama (gros modèle), Claude Code |
-| Difficile | Claude Code, Codex, Antigravity |
+| Simple | Ollama `inkling-2-small`, Antigravity (Neon, effort léger), Claude Haiku |
+| Moyenne | Antigravity (Neon, effort moyen), Claude Sonnet, Ollama (gros modèle) |
+| Difficile | Claude Opus, Antigravity (Neon, effort élevé), Claude Sonnet |
 
-Dans les réglages : un ordre par niveau (`aiguilleur.order.*`) et un interrupteur par IA (`aiguilleur.*.enabled`). Une IA désactivée n'est jamais appelée ; désactiver Ollama coupe aussi le modèle de décision. **Codex n'est pas encore branché** : il est ignoré.
+Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`. La commande « Aiguilleur : Composer l'ordre des modèles » les compose à partir des modèles disponibles. Un interrupteur par IA (`aiguilleur.*.enabled`) ; désactiver Ollama coupe aussi le modèle de décision. Les modèles Claude d'Antigravity sont écartés. **Codex n'est pas encore branché** : ses entrées sont ignorées.
 
 La difficulté est jugée par **Clef**, un modèle de décision sur Ollama Cloud. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Pour n'utiliser que les règles : réglage `aiguilleur.decision.mode` sur `regles`.
 

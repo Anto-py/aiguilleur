@@ -5,7 +5,8 @@ const path = require('path');
 const P = require('./providers');
 const { Quota } = require('./quota');
 const { answer } = require('./engine');
-const { USABLE, TIERS } = require('./router');
+const { USABLE, TIERS, excluded } = require('./router');
+const { composeOrder } = require('./compose');
 
 const KEY = 'aiguilleur.ollamaKey';
 const cfg = () => {
@@ -103,7 +104,7 @@ class Chat {
         messages, text: user.text, attachedChars: user.file?.code.length || 0, previousTier: prev?.tier,
         forced: forced || undefined, minTier, status, reserve: c.reserve, order: c.order, enabled: c.enabled,
         emit: (e) => this.post(e),
-        onLimit: (p, at) => this.quota.block(p, at ? at * 1000 : undefined),
+        onLimit: (p, at, fam) => this.quota.block(p, at ? at * 1000 : undefined, fam),
         ask: (step, msgs, onText) => this.call(step, msgs, onText, c, abort.signal),
       });
       const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: r.notes, fallback: r.fallback };
@@ -127,17 +128,20 @@ class Chat {
     let r;
     if (step.provider === 'claude') {
       let overage = false;
-      r = await P.askClaude({ ...base, cmd: c.claudePath, model: c.claudeModel, onQuota: (i) => {
+      r = await P.askClaude({ ...base, cmd: c.claudePath, model: step.model || c.claudeModel, onQuota: (i) => {
         this.quota.fromClaude(i);
         if (i.isUsingOverage && !overage) { overage = true; vscode.window.showWarningMessage('Aiguilleur : Claude puise dans ton usage supplémentaire payant. Le mode Auto l’évite jusqu’à la remise à zéro.'); }
       } });
       if (overage) return r;
-    } else if (step.provider === 'antigravity') r = await P.askAntigravity({ ...base, cmd: c.agyPath, model: c.agyModel });
+    } else if (step.provider === 'antigravity') {
+      const model = step.model || c.agyModel;
+      r = await P.askAntigravity({ ...base, cmd: c.agyPath, model: excluded('antigravity', model) ? '' : model });
+    }
     else {
-      r = await P.askOllama({ ...base, model: step.size === 'small' ? c.small : c.large, key: await this.ctx.secrets.get(KEY) });
+      r = await P.askOllama({ ...base, model: step.model || (step.size === 'small' ? c.small : c.large), key: await this.ctx.secrets.get(KEY) });
       this.quota.addOllama(r.model, r.usage, c.resetDay);
     }
-    this.quota.unblock(step.provider);
+    this.quota.unblock(step.provider, step.model);
     return r;
   }
 
@@ -161,6 +165,11 @@ async function activate(ctx) {
   ctx.subscriptions.push(vscode.window.registerWebviewViewProvider('aiguilleur.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
   ctx.subscriptions.push({ dispose: () => chat.abort?.abort() });
   ctx.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('aiguilleur')) chat.refresh(); }));
+  reg('aiguilleur.composeOrder', async () => {
+    const c = cfg();
+    await chat.prepare();
+    await composeOrder({ vscode, P, c, cwd: chat.cwd, key: await ctx.secrets.get(KEY) });
+  });
   reg('aiguilleur.newChat', () => chat.newChat());
   reg('aiguilleur.refresh', () => chat.refresh());
   reg('aiguilleur.setKey', async () => {

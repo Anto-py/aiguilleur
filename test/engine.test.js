@@ -109,3 +109,33 @@ test('« service de repli » ne signale que l’écart avec ton premier choix', 
   assert.equal((await run({ order: { difficile: ['ollama'] } })).result.fallback, false);
   assert.equal((await run({}, { claude: 'error' })).result.fallback, true);
 });
+
+const models = (r) => r.calls.map((c) => c.model);
+const deuxClaude = { difficile: ['claude:opus', 'claude:sonnet', 'antigravity'] };
+
+test('quota général : les autres modèles de la même IA sont sautés', async () => {
+  const r = await run({ order: deuxClaude }, { claude: 'limit' });
+  assert.deepEqual(r.providers, ['claude', 'antigravity']);
+});
+
+test('limite propre à Opus : Sonnet est essayé', async () => {
+  let n = 0;
+  const calls = [];
+  const r = await run({ order: deuxClaude, ask: async (step) => {
+    calls.push(step.model);
+    if (n++ === 0) throw Object.assign(new Error('limite'), { kind: 'limit', family: 'opus' });
+    return { text: 'ok' };
+  } });
+  assert.deepEqual(calls, ['opus', 'sonnet']);
+  assert.equal(r.result.fallback, true);
+});
+
+test('modèle en erreur : l’entrée suivante de la même IA est essayée', async () => {
+  const r = await run({ order: deuxClaude }, { claude: 'error' });
+  assert.deepEqual(models(r), ['opus', 'sonnet', undefined]);
+});
+
+test('le choix manuel garde le modèle prévu pour le niveau', async () => {
+  const r = await run({ forced: 'claude' });
+  assert.deepEqual(models(r), ['opus']);
+});

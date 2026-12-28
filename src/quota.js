@@ -1,17 +1,28 @@
 'use strict';
 // Garde ce qu'on sait des limites de chaque service.
 
+const { family } = require('./router');
+// « seven_day_opus » vise une famille ; « seven_day » vise tout le service.
+const limitFamily = (type) => /_(opus|sonnet)$/.exec(type || '')?.[1];
+
 class Quota {
   constructor(store) { this.store = store; this.d = store.get('quota') || {}; }
   save() { return this.store.update('quota', this.d); }
   s(p) { return (this.d[p] = this.d[p] || {}); }
 
-  block(p, resetsAtMs) {
+  // Avec une famille (« opus »), seuls ses modèles sont bloqués.
+  block(p, resetsAtMs, fam) {
     const inOneHour = Date.now() + 3600e3; // réessai si le service ne dit pas quand il revient
-    this.s(p).blockedUntil = resetsAtMs && resetsAtMs > Date.now() ? resetsAtMs : inOneHour;
+    const s = this.s(p), target = fam ? ((s.models = s.models || {})[fam] = s.models[fam] || {}) : s;
+    target.blockedUntil = resetsAtMs && resetsAtMs > Date.now() ? resetsAtMs : inOneHour;
     this.save();
   }
-  unblock(p) { delete this.s(p).blockedUntil; this.save(); }
+  unblock(p, model) {
+    const s = this.s(p);
+    delete s.blockedUntil;
+    delete s.models?.[family(model)];
+    this.save();
+  }
 
   fromClaude(i) {
     const s = this.s('claude');
@@ -20,7 +31,7 @@ class Quota {
       const u = i.utilization > 1 ? i.utilization / 100 : i.utilization;
       s.windows = { ...s.windows, [i.rateLimitType || 'limite']: { remaining: Math.max(0, 1 - u), reset } };
     }
-    if (i.status === 'rejected' || i.isUsingOverage) this.block('claude', reset);
+    if (i.status === 'rejected' || i.isUsingOverage) this.block('claude', reset, limitFamily(i.rateLimitType));
     this.save();
   }
 
@@ -74,11 +85,20 @@ class Quota {
     for (const p of ['claude', 'antigravity', 'ollama']) {
       const s = this.s(p);
       if (s.blockedUntil && s.blockedUntil <= now) delete s.blockedUntil;
-      const live = Object.entries(s.windows || {}).filter(([, w]) => !w.reset || w.reset > now);
+      const current = Object.entries(s.windows || {}).filter(([, w]) => !w.reset || w.reset > now);
+      const live = current.filter(([name]) => !limitFamily(name));
       const o = { blocked: !!s.blockedUntil, until: s.blockedUntil };
       if (live.length) {
         const [name, w] = live.reduce((a, b) => (b[1].remaining < a[1].remaining ? b : a));
         Object.assign(o, { remaining: w.remaining, window: name, reset: w.reset });
+      }
+      for (const [name, w] of current) {
+        const fam = limitFamily(name);
+        if (fam) ((o.models = o.models || {})[fam] = o.models[fam] || {}).remaining = w.remaining;
+      }
+      for (const [fam, m] of Object.entries(s.models || {})) {
+        if (m.blockedUntil <= now) delete s.models[fam];
+        else Object.assign(((o.models = o.models || {})[fam] = o.models[fam] || {}), { blocked: true, until: m.blockedUntil });
       }
       out[p] = o;
     }
@@ -88,4 +108,4 @@ class Quota {
     return out;
   }
 }
-module.exports = { Quota };
+module.exports = { Quota, limitFamily };

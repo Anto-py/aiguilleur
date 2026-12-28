@@ -62,6 +62,10 @@
         "command": "aiguilleur.newChat",
         "title": "Aiguilleur : Nouvelle conversation",
         "icon": "$(add)"
+      },
+      {
+        "command": "aiguilleur.composeOrder",
+        "title": "Aiguilleur : Composer l’ordre des modèles"
       }
     ],
     "menus": {
@@ -83,6 +87,11 @@
         },
         {
           "command": "aiguilleur.pickModels",
+          "when": "view == aiguilleur.chat",
+          "group": "2_x"
+        },
+        {
+          "command": "aiguilleur.composeOrder",
           "when": "view == aiguilleur.chat",
           "group": "2_x"
         }
@@ -123,84 +132,52 @@
           "type": "array",
           "items": {
             "type": "string",
-            "enum": [
-              "claude",
-              "antigravity",
-              "codex",
-              "ollama"
-            ],
-            "enumItemLabels": [
-              "Claude Code",
-              "Antigravity",
-              "Codex",
-              "Ollama Cloud"
-            ]
+            "pattern": "^(ollama|antigravity|codex|claude)(:.+)?$",
+            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex."
           },
           "uniqueItems": true,
           "default": [
-            "ollama",
-            "antigravity",
-            "codex",
-            "claude"
+            "ollama:inkling-2-small",
+            "antigravity:gemini-4-neon-low",
+            "claude:haiku"
           ],
           "scope": "machine",
           "order": 4,
-          "description": "Tâche simple : IA essayées de haut en bas. Celles qui manquent ne sont pas utilisées à ce niveau. Un quota bloqué est sauté, un quota presque vide passe en dernier."
+          "description": "Tâche simple : entrées « ia » ou « ia:modèle », essayées de haut en bas. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
         },
         "aiguilleur.order.moyenne": {
           "type": "array",
           "items": {
             "type": "string",
-            "enum": [
-              "claude",
-              "antigravity",
-              "codex",
-              "ollama"
-            ],
-            "enumItemLabels": [
-              "Claude Code",
-              "Antigravity",
-              "Codex",
-              "Ollama Cloud"
-            ]
+            "pattern": "^(ollama|antigravity|codex|claude)(:.+)?$",
+            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex."
           },
           "uniqueItems": true,
           "default": [
-            "antigravity",
-            "codex",
-            "ollama",
-            "claude"
+            "antigravity:gemini-4-neon-medium",
+            "claude:sonnet",
+            "ollama"
           ],
           "scope": "machine",
           "order": 5,
-          "description": "Tâche moyenne : IA essayées de haut en bas. Celles qui manquent ne sont pas utilisées à ce niveau. Un quota bloqué est sauté, un quota presque vide passe en dernier."
+          "description": "Tâche moyenne : entrées « ia » ou « ia:modèle », essayées de haut en bas. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
         },
         "aiguilleur.order.difficile": {
           "type": "array",
           "items": {
             "type": "string",
-            "enum": [
-              "claude",
-              "antigravity",
-              "codex",
-              "ollama"
-            ],
-            "enumItemLabels": [
-              "Claude Code",
-              "Antigravity",
-              "Codex",
-              "Ollama Cloud"
-            ]
+            "pattern": "^(ollama|antigravity|codex|claude)(:.+)?$",
+            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex."
           },
           "uniqueItems": true,
           "default": [
-            "claude",
-            "codex",
-            "antigravity"
+            "claude:opus",
+            "antigravity:gemini-4-neon-high",
+            "claude:sonnet"
           ],
           "scope": "machine",
           "order": 6,
-          "description": "Tâche difficile : IA essayées de haut en bas. Celles qui manquent ne sont pas utilisées à ce niveau. Un quota bloqué est sauté, un quota presque vide passe en dernier."
+          "description": "Tâche difficile : entrées « ia » ou « ia:modèle », essayées de haut en bas. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
         },
         "aiguilleur.claude.path": {
           "type": "string",
@@ -279,6 +256,10 @@
             "clef-2": [
               0.24,
               0
+            ],
+            "inkling-2-small": [
+              0.3,
+              1
             ]
           },
           "scope": "machine",

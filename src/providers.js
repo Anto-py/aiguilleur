@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { limitFamily } = require('./quota');
 
 const WIN = process.platform === 'win32';
 const SYSTEM = 'Tu es un assistant de programmation dans un chat. Reponds dans la langue de la question, directement et en Markdown. Tu ne modifies aucun fichier et ne lances aucune commande : tu proposes du code a copier.';
@@ -121,7 +122,7 @@ async function askClaude({ messages, model, cmd, cwd, signal, timeoutMs, onText,
   } });
   if (!result || result.is_error || result.subtype !== 'success') {
     const e = classifyError(String(result?.result || result?.errors?.join(' ') || out.stderr || `code de sortie ${out.code}`));
-    if (rejected) { e.kind = 'limit'; e.resetsAt = rejected.resetsAt; }
+    if (rejected) { e.kind = 'limit'; e.resetsAt = rejected.resetsAt; e.family = limitFamily(rejected.rateLimitType); }
     throw e;
   }
   if (!text && result.result) { text = result.result; onText(text); }
@@ -230,10 +231,27 @@ async function listOllamaModels(key) {
   return ((await r.json()).models || []).map((m) => m.name || m.model).filter(Boolean).sort();
 }
 
+// « agy models » écrit une ligne « identifiant<tabulation>nom » par modèle.
+const parseAntigravityModels = (out) => out.split('\n').map((l) => /^([\w.:\/\[\]-]+)\t/.exec(l)?.[1]).filter(Boolean);
+
+function listAntigravityModels(cmd, cwd) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try { child = launch(cmd, ['models'], cwd); } catch (e) { return reject(e); }
+    let out = '';
+    const timer = setTimeout(() => { kill(child); reject(new Error('« agy models » ne répond pas.')); }, 30000);
+    child.stdout.setEncoding('utf8'); child.stdout.on('data', (d) => { out += d; });
+    child.stderr.resume();
+    child.stdin.end();
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('close', () => { clearTimeout(timer); resolve(parseAntigravityModels(out)); });
+  });
+}
+
 async function antigravityUsage(cmd, cwd) {
   let doc;
   await runJsonLines({ cmd, args: ['usage', '--json'], cwd, input: '', timeoutMs: 20000, onEvent(e) { doc = e; } });
   return doc;
 }
 
-module.exports = { askClaude, askAntigravity, askOllama, decideTier, listOllamaModels, antigravityUsage, findExecutable, ProviderError, LIMIT };
+module.exports = { askClaude, askAntigravity, askOllama, decideTier, listOllamaModels, listAntigravityModels, parseAntigravityModels, antigravityUsage, findExecutable, ProviderError, LIMIT };

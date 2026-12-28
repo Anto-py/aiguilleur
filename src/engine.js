@@ -1,5 +1,5 @@
 'use strict';
-const { classify, plan, candidates, stronger, USABLE } = require('./router');
+const { classify, plan, candidates, stronger, family, USABLE } = require('./router');
 
 const NAMES = { claude: 'Claude Code', antigravity: 'Antigravity', ollama: 'Ollama Cloud', codex: 'Codex' };
 
@@ -26,26 +26,34 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
   const prefs = { order, enabled };
   let steps, notes = [];
   if (forced && (!USABLE.includes(forced) || enabled?.[forced] === false)) throw new Error(`${NAMES[forced] || forced} n'est pas activé.`);
-  if (forced) { steps = [{ provider: forced, size: tier === 'simple' ? 'small' : 'large' }]; reasons = ['choix manuel']; }
+  if (forced) {
+    // Le choix manuel garde le modèle prévu pour ce niveau.
+    const model = candidates(tier, prefs).find((c) => c.provider === forced)?.model;
+    steps = [{ provider: forced, model, size: tier === 'simple' ? 'small' : 'large' }]; reasons = ['choix manuel'];
+  }
   else ({ steps, notes } = plan(tier, status, reserve, prefs));
   const preferred = candidates(tier, prefs)[0];
   if (!steps.length) throw new Error(preferred
     ? 'Toutes les IA prévues pour cette tâche ont atteint leur limite. Choisis-en une à la main pour réessayer quand même.'
     : `Aucune IA activée pour une tâche ${tier}. Vérifie l'ordre et les interrupteurs dans les réglages de l'Aiguilleur.`);
 
-  const failures = [];
+  const failures = [], out = [];
   for (const step of steps) {
+    if (out.some((o) => o.provider === step.provider && (!o.family || o.family === family(step.model)))) continue;
+    const who = step.model ? `${NAMES[step.provider]} (${step.model})` : NAMES[step.provider];
     // Signalé seulement si une tâche difficile n'est pas traitée par l'IA que tu as placée en tête.
-    const fallback = !forced && tier === 'difficile' && step.provider !== preferred;
-    emit({ type: 'start', provider: step.provider, name: NAMES[step.provider], tier, reasons, notes: [...notes, ...failures], fallback });
+    const fallback = !forced && tier === 'difficile' && (step.provider !== preferred.provider || step.model !== preferred.model);
+    emit({ type: 'start', provider: step.provider, model: step.model, name: NAMES[step.provider], tier, reasons, notes: [...notes, ...failures], fallback });
     try {
       const r = await ask(step, trim(messages), (t) => emit({ type: 'text', text: t }));
       return { ...r, provider: step.provider, tier, reasons, notes: [...notes, ...failures], fallback };
     } catch (e) {
       if (e.kind === 'cancel') throw e;
-      if (e.kind === 'limit') onLimit(step.provider, e.resetsAt);
+      if (e.kind === 'limit') onLimit(step.provider, e.resetsAt, e.family);
+      // Quota, connexion ou programme absent : inutile d'essayer ses autres modèles.
+      if (['limit', 'auth', 'missing'].includes(e.kind)) out.push({ provider: step.provider, family: e.family });
       const why = e.kind === 'limit' ? 'limite atteinte' : e.kind === 'auth' ? `connexion requise (${e.message})` : e.message;
-      failures.push(`${NAMES[step.provider]} : ${why}`);
+      failures.push(`${who} : ${why}`);
     }
   }
   throw new Error(failures.join('\n'));
