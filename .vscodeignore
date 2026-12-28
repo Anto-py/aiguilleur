@@ -1,6 +1,8 @@
 # Moteurs embarqués (700 Mo) : l'extension lance les programmes claude et codex installés.
 node_modules/@anthropic-ai/claude-agent-sdk-*/**
 node_modules/@openai/**
+# SDK d'Anthropic, « tous droits réservés » : téléchargé par l'extension (src/sdk.js).
+node_modules/@anthropic-ai/claude-agent-sdk/**
 # Développement et pilotage
 test/**
 AGENTS.md

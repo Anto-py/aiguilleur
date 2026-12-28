@@ -6,6 +6,7 @@ const { fileURLToPath } = require('url');
 const F = require('./pieces');
 const P = require('./providers');
 const A = require('./agent');
+const SDK = require('./sdk');
 const D = require('./delegation');
 const { editedPaths, insideProject } = require('./policy');
 const { Quota } = require('./quota');
@@ -472,6 +473,8 @@ class Chat {
     let r;
     // Dans un dossier approuvé, chaque IA agit ; sinon, elle ne fait que répondre.
     const root = projectRoot();
+    // Les agents Claude et Ollama passent par le SDK d'Anthropic, téléchargé à la première demande.
+    if (root && (step.provider === 'claude' || step.provider === 'ollama')) await SDK.ensure(vscode, signal);
     // Un sous-agent écrit dans sa carte, pas dans la réponse, et a ses propres dossiers de réglages.
     const home = (name) => path.join(this.store, sub ? `${name}-sous-agent` : name);
     const agent = { root, level: c.level, delegation, hold,

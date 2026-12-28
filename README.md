@@ -1,6 +1,8 @@
 # Aiguilleur
 
-Un chat dans la barre latérale droite de VSCodium (`⌥⌘B` pour l'afficher ou la masquer). Chaque question part vers Ollama Cloud, Antigravity, Codex ou Claude Code selon sa difficulté et tes quotas. Dans un dossier approuvé, l'IA choisie agit sur tes fichiers.
+Un assistant d'IA dans une barre à droite de l'éditeur [VSCodium](https://vscodium.com). Tu écris une demande, et l'extension choisit qui y répond : Claude Code, Antigravity (Google), Codex (OpenAI) ou Ollama Cloud. Elle choisit selon la difficulté de la demande et ce qu'il te reste de quota chez chacun.
+
+L'IA choisie ne fait pas que répondre : dans un dossier que tu approuves, elle peut lire et modifier tes fichiers. C'est ce qu'on appelle ici un **agent**.
 
 > **Projet personnel et jeune**, partagé tel quel. Essayé sur macOS avec VSCodium seulement ; VS Code, Windows et Linux ne sont pas testés.
 
@@ -11,24 +13,33 @@ Un chat dans la barre latérale droite de VSCodium (`⌥⌘B` pour l'afficher ou
 - **Tu utilises tes propres comptes, à leurs conditions.** Pour Claude, Anthropic demande aux développeurs qui emploient son Agent SDK, comme ici, de passer par une clé d'API, tout en permettant à chacun de se connecter à Claude Code avec son abonnement ([page juridique](https://code.claude.com/docs/en/legal-and-compliance)). Cette extension se situe entre les deux : à toi de juger. Les conditions de Codex et d'Antigravity n'ont pas été vérifiées.
 - Aucun lien avec Anthropic, OpenAI, Google ni Ollama.
 
-## Ce qu'il te faut
+## Les mots à connaître
 
-- VSCodium 1.106 ou plus récent.
-- Node.js 22 ou plus récent, avec `npm`.
-- Au moins une des IA ci-dessous. Une IA non configurée est simplement sautée.
-
-| IA | À installer et connecter | Essayée avec |
-|---|---|---|
-| Claude Code | programme `claude`, puis `claude auth login` | 2.1.358 |
-| Antigravity | programme `agy`, puis `agy login` | 1.6.4 |
-| Codex | programme `codex`, puis `codex login` | 0.180.0 |
-| Ollama Cloud | une clé créée sur ollama.com/settings/keys ; en agent, il faut aussi le programme `claude` | |
-
-Le modèle de décision d'Ollama demande un forfait payant ou des crédits. Sans lui, des règles locales trient les demandes.
+| Mot | Sens |
+|---|---|
+| Terminal | La fenêtre où l'on tape des commandes. Sur Mac, l'application « Terminal ». |
+| Palette de commandes | La barre de recherche des actions de VSCodium : `⇧⌘P` sur Mac. |
+| VSIX | Le fichier d'installation d'une extension. |
+| git | Un outil qui garde l'historique d'un projet et permet de revenir en arrière. |
+| Dossier approuvé | Un dossier dont tu as dit à VSCodium que tu lui fais confiance. |
+| Quota | La quantité d'usage que ton abonnement permet avant une pause. |
 
 ## Installation
 
-L'extension se construit sur ta machine :
+Il n'y a pas encore de fichier prêt à télécharger : tu le fabriques sur ta machine, une fois.
+
+**1. Installe les outils** : [VSCodium](https://vscodium.com) 1.106 ou plus récent, [Node.js](https://nodejs.org) 22 ou plus récent (il apporte `npm`) et [git](https://git-scm.com/downloads).
+
+**2. Installe au moins une IA** et connecte-la à ton compte. Pour un premier essai, une seule suffit. Celles qui manquent sont simplement sautées.
+
+| IA | Comment l'obtenir | Pour te connecter, dans le terminal | Essayée avec |
+|---|---|---|---|
+| Claude Code | [guide d'installation](https://code.claude.com/docs/en/setup) | `claude auth login` | 2.1.358 |
+| Antigravity | [guide de démarrage](https://antigravity.google/docs/getting-started/) | `agy login` | 1.6.4 |
+| Codex | [page du projet](https://github.com/openai/codex) | `codex login` | 0.180.0 |
+| Ollama Cloud | une clé créée sur [ollama.com/settings/keys](https://ollama.com/settings/keys) ; pour agir sur tes fichiers, il faut aussi le programme `claude` | voir plus bas | |
+
+**3. Fabrique le fichier d'installation.** Dans le terminal, copie ces lignes une à une :
 
 ```bash
 git clone https://github.com/Anto-py/aiguilleur.git
@@ -37,39 +48,95 @@ npm ci --omit=optional
 npm run package
 ```
 
-`--omit=optional` évite de télécharger des centaines de Mo de moteurs : l'extension lance ceux que tu as installés.
+La première télécharge le projet dans un dossier `aiguilleur`, la deuxième y entre, la troisième récupère ce dont il a besoin, la dernière crée un fichier `aiguilleur-….vsix`. `--omit=optional` évite de télécharger des centaines de Mo : l'extension lance les programmes que tu as installés.
 
-Puis, dans VSCodium : Extensions > `…` > Installer depuis un VSIX, et choisis le fichier `aiguilleur-….vsix` créé dans le dossier. Recharge la fenêtre.
+**4. Installe-le dans VSCodium** : ouvre le panneau Extensions, clique sur `…`, puis « Installer depuis un VSIX », et choisis le fichier `aiguilleur-….vsix`. Recharge ensuite la fenêtre (palette de commandes, « Recharger la fenêtre »).
 
-Pour Ollama : clique sur l'icône de clé en haut du chat, puis lance « Aiguilleur : Choisir les modèles Ollama » depuis la palette de commandes.
+**Si tu utilises Ollama** : en haut du chat, clique sur l'icône de clé et colle ta clé. Puis, dans la palette de commandes, lance « Aiguilleur : Choisir les modèles Ollama ». Le modèle qui juge la difficulté demande un forfait payant ou des crédits ; sans lui, des règles simples trient les demandes.
 
-## Routage
+## Ton premier essai
 
-| Tâche | Ordre d'essai par défaut |
+Ce parcours utilise Claude Code. Il se fait dans un dossier vide, pour ne rien risquer.
+
+1. Crée un dossier vide, par exemple `essai_aiguilleur`, et ouvre-le dans VSCodium (Fichier > Ouvrir le dossier).
+2. Affiche la barre de droite avec `⌥⌘B`, puis choisis Aiguilleur.
+3. Lis la ligne sous la zone de saisie. Si elle dit que le dossier n'est pas approuvé, clique sur **Approuver ce dossier**. Tu dois voir « ● Agent dans « essai_aiguilleur » ».
+4. En bas, dans la première liste, remplace « Auto » par « Claude Code ».
+5. Écris : `Crée un fichier bonjour.txt qui contient une phrase de bienvenue.` puis appuie sur Entrée.
+6. La première fois, une fenêtre propose de télécharger le composant Claude. Accepte (voir ci-dessous).
+7. Comme ce dossier n'est pas suivi par git, l'agent demande ton accord avant d'écrire. Lis la demande, puis clique sur **Autoriser** ou **Refuser**.
+8. Ouvre `bonjour.txt` pour vérifier le résultat.
+
+Tu peux ensuite remettre « Auto » : l'extension choisira l'IA à ta place.
+
+**Le composant Claude.** Pour que Claude Code ou Ollama Cloud agissent sur tes fichiers, il faut une brique d'Anthropic (le Claude Agent SDK) qui n'est pas fournie avec l'extension. Elle est téléchargée depuis npm, avec ton accord. Une mise à jour de l'extension le redemande.
+
+## Mettre à jour ou retirer
+
+- **Mettre à jour** : dans le dossier `aiguilleur`, lance `git pull`, puis les deux dernières lignes de l'installation, et installe le nouveau fichier.
+- **Retirer** : panneau Extensions, Aiguilleur, « Désinstaller ». Supprime d'abord tes conversations (bouton horloge) et ta clé Ollama (palette de commandes, « Aiguilleur : Supprimer la clé Ollama ») si tu ne veux pas les garder.
+
+## Les réglages du bas
+
+**Attention, « Équilibré » apparaît dans deux listes différentes.** Dans la liste **Coût**, il choisit quels modèles sont essayés. Dans la liste **Permissions**, il règle ce que l'agent fait sans te demander.
+
+| Élément | Ce qu'il fait |
 |---|---|
-| Simple | Ollama `inkling-2-small`, Antigravity (Neon, effort léger), Codex, Claude Haiku |
-| Moyenne | Antigravity (Neon, effort moyen), Codex, Ollama (gros modèle), Claude Sonnet |
-| Difficile | Claude Opus, Codex, Antigravity (Neon, effort élevé), Claude Sonnet |
+| Liste des IA | « Auto » laisse l'extension choisir ; sinon, l'IA nommée répond. |
+| Bouton à trois traits | Composer l'ordre des modèles : quelle IA est essayée avant quelle autre, pour chaque profil de coût. |
+| Coût | Profil Éco, Équilibré ou Max (`aiguilleur.cost`) : charge l'ordre des modèles mémorisé pour ce profil (`aiguilleur.profiles`, ou l'ordre par défaut tant qu'il n'est pas personnalisé) et vaut pour la prochaine question. Chaque profil se modifie et se réinitialise dans « Composer l'ordre des modèles ». |
+| Réflexion | Niveau demandé au modèle, qui l'emporte sur l'ordre des modèles. « Auto » suit le niveau écrit dans l'ordre, sinon le réglage de chaque service. Sinon, le niveau le plus proche que le modèle propose. |
+| Permissions | Équilibré, prudent ou libre (voir « Agent »). |
+| Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter ; Entrée met alors le message en attente). |
+| Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. Il signale les anciens messages non renvoyés (au-delà de 60 000 caractères). Taille totale inconnue pour Antigravity. Détail en jetons au survol. |
 
-Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`. Pour Claude Code et Codex, un niveau de réflexion peut suivre (`claude:opus@high`, `codex@low`) : il se choisit sur la carte du modèle. Chez Antigravity, le niveau fait partie du nom du modèle (`antigravity:gemini-4-neon-high`) : il se choisit aussi sur la carte, parmi les variantes que le service annonce, et le sélecteur ne montre qu'un seul `gemini-4-neon`. La commande « Aiguilleur : Composer l'ordre des modèles » édite trois profils de coût mémorisés : **Éco**, **Équilibré** et **Max** (`aiguilleur.cost`, `aiguilleur.profiles`), chacun avec un bouton de réinitialisation. Le sélecteur **Coût** en bas du panneau bascule d'un profil à l'autre sans écraser tes personnalisations. Un interrupteur par IA (`aiguilleur.*.enabled`) ; désactiver Ollama coupe aussi le modèle de décision. Les modèles Claude d'Antigravity sont écartés.
+Pendant une réponse, une ligne au-dessus de la saisie montre l'activité (réfléchit, écrit, agit, sous-agents au travail, accord attendu) et le temps écoulé. L'animation s'arrête quand un accord est attendu, et reste fixe si les animations sont réduites.
 
-| Niveau | Demandes |
+Tu peux écrire pendant une réponse : **Entrée** met le message en attente, et il part quand la réponse est finie, avec ses pièces jointes et l'IA choisie. « Arrêter » le fait partir aussitôt ; la question arrêtée reste dans la conversation. Après une panne (quota, connexion), rien ne part : le message revient dans le champ de saisie. « Reprendre » le retire de la file.
+
+Les actions de l'agent (commandes, fichiers lus) défilent dans une fenêtre de quatre lignes. Les demandes d'accord restent en dehors.
+
+En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inconnu) ; le survol donne le détail et l'heure de remise à zéro.
+
+## Comment l'IA est choisie
+
+L'extension juge d'abord la difficulté de ta demande :
+
+| Difficulté | Demandes |
 |---|---|
 | Simple | question de fait ou de définition ; traduire, reformuler ; déplacer, renommer, créer des dossiers |
 | Moyenne | tenir des fichiers à jour ; clôture de session (`wrapup`), commit, push et publication de dépôt ; coder sans toucher aux données ; expliquer ou comparer |
 | Difficile | concevoir un projet ; toucher aux données ; panne inexpliquée ; sécurité, connexion, paiement, déploiement serveur |
 
+Ce jugement vient de **Clef**, un petit modèle hébergé chez Ollama, dont le seul rôle est de trier. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Le modèle se choisit dans le réglage `aiguilleur.decision.model` (`clef-2` par défaut, ou `clef`). Pour n'utiliser que les règles : réglage `aiguilleur.decision.mode` sur `regles`. Une réponse courte à une proposition ne descend jamais sous le niveau précédent.
+
 Les règles locales ne voient que des mots : sans Clef, une demande qu'elles ne reconnaissent pas est classée moyenne, même si elle est difficile. « Relancer avec plus fort » monte d'un niveau.
 
-La difficulté est jugée par **Clef**, un modèle de décision sur Ollama Cloud. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Le modèle se choisit dans le réglage `aiguilleur.decision.model` (`clef-2` par défaut, ou `clef`). Pour n'utiliser que les règles : réglage `aiguilleur.decision.mode` sur `regles`. Une réponse courte à une proposition ne descend jamais sous le niveau précédent.
+Ensuite, elle essaie les IA dans l'ordre prévu pour cette difficulté. « Effort » désigne le temps de réflexion demandé au modèle.
+
+| Difficulté | Ordre d'essai par défaut |
+|---|---|
+| Simple | Ollama `inkling-2-small`, Antigravity (Neon, effort léger), Codex, Claude Haiku |
+| Moyenne | Antigravity (Neon, effort moyen), Codex, Ollama (gros modèle), Claude Sonnet |
+| Difficile | Claude Opus, Codex, Antigravity (Neon, effort élevé), Claude Sonnet |
 
 Un service qui a atteint sa limite est écarté jusqu'à sa remise à zéro (une heure si la date est inconnue). Sous 10 % restants, il passe en dernier.
 
 **Répartition** : en tâche simple ou moyenne, parmi les IA dont le quota est **lu**, celle à qui il reste le plus passe devant. Une IA au quota estimé (Ollama) ou inconnu garde sa place. En tâche difficile, ton ordre est suivi tel quel.
 
-## Agent
+### Changer l'ordre
+
+Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`. Pour Claude Code et Codex, un niveau de réflexion peut suivre (`claude:opus@high`, `codex@low`) : il se choisit sur la carte du modèle. Chez Antigravity, le niveau fait partie du nom du modèle (`antigravity:gemini-4-neon-high`) : il se choisit aussi sur la carte, parmi les variantes que le service annonce, et le sélecteur ne montre qu'un seul `gemini-4-neon`.
+
+La commande « Aiguilleur : Composer l'ordre des modèles » édite trois profils de coût mémorisés : **Éco**, **Équilibré** et **Max** (`aiguilleur.cost`, `aiguilleur.profiles`), chacun avec un bouton de réinitialisation. Le sélecteur **Coût** en bas du panneau bascule d'un profil à l'autre sans écraser tes personnalisations.
+
+Il y a un interrupteur par IA (`aiguilleur.*.enabled`) ; désactiver Ollama coupe aussi le modèle de décision. Les modèles Claude d'Antigravity sont écartés.
+
+## Ce que l'agent peut faire
 
 Avec un dossier ouvert et approuvé, l'IA choisie agit sur ses fichiers.
+
+Termes employés ci-dessous : **ACP**, le protocole par lequel l'extension pilote un agent ; **MCP**, des connecteurs vers d'autres services ; **hooks**, des commandes lancées automatiquement ; **skills**, des modes d'emploi que l'IA charge au besoin ; **bac à sable**, un enclos qui empêche d'agir hors du projet.
 
 | IA | Comment | « Libre » | Ce qu'elle charge de toi |
 |---|---|---|---|
@@ -107,24 +174,6 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 - **Sous-agents internes** (lancés par le programme lui-même) : ils ont aussi leur carte. Claude Code et Ollama transmettent mission, action en cours et réponse ; Antigravity, la mission seulement. Ceux de Codex sont coupés pendant qu’il dirige.
 - Réglage `aiguilleur.delegation.enabled` pour tout couper.
 
-## En bas du panneau
-
-| Élément | Ce qu'il fait |
-|---|---|
-| Coût | Profil Éco, Équilibré ou Max (`aiguilleur.cost`) : charge l'ordre des modèles mémorisé pour ce profil (`aiguilleur.profiles`, ou l'ordre par défaut tant qu'il n'est pas personnalisé) et vaut pour la prochaine question. Chaque profil se modifie et se réinitialise dans « Composer l'ordre des modèles ». |
-| Réflexion | Niveau demandé au modèle, qui l'emporte sur l'ordre des modèles. « Auto » suit le niveau écrit dans l'ordre, sinon le réglage de chaque service. Sinon, le niveau le plus proche que le modèle propose. |
-| Permissions | Équilibré, prudent ou libre (voir « Agent »). |
-| Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter ; Entrée met alors le message en attente). |
-| Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. Il signale les anciens messages non renvoyés (au-delà de 60 000 caractères). Taille totale inconnue pour Antigravity. Détail en jetons au survol. |
-
-Pendant une réponse, une ligne au-dessus de la saisie montre l'activité (réfléchit, écrit, agit, sous-agents au travail, accord attendu) et le temps écoulé. L'animation s'arrête quand un accord est attendu, et reste fixe si les animations sont réduites.
-
-Tu peux écrire pendant une réponse : **Entrée** met le message en attente, et il part quand la réponse est finie, avec ses pièces jointes et l'IA choisie. « Arrêter » le fait partir aussitôt ; la question arrêtée reste dans la conversation. Après une panne (quota, connexion), rien ne part : le message revient dans le champ de saisie. « Reprendre » le retire de la file.
-
-Les actions de l'agent (commandes, fichiers lus) défilent dans une fenêtre de quatre lignes. Les demandes d'accord restent en dehors.
-
-En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inconnu) ; le survol donne le détail et l'heure de remise à zéro.
-
 ## Conversations
 
 - Le bouton horloge, en haut du panneau, liste les conversations du dossier ouvert, la plus récente d'abord. Tape pour chercher dans les titres (la première question), Entrée pour reprendre.
@@ -148,7 +197,7 @@ En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inc
 
 ## Confidentialité
 
-- Les jetons de Claude Code, d'Antigravity et de Codex ne sont jamais lus : l'extension lance les programmes officiels. Codex reçoit un lien vers ton fichier de connexion.
+- Les jetons (les clés d'accès à tes comptes) de Claude Code, d'Antigravity et de Codex ne sont jamais lus : l'extension lance les programmes officiels. Codex reçoit un lien vers ton fichier de connexion.
 - Les conversations et les copies des pièces jointes restent **en clair** sur ton disque, dans le stockage de l'extension, jusqu'à ce que tu les supprimes.
 - La clé Ollama n'entre pas dans l'environnement de l'agent : un relais local l'ajoute aux requêtes.
 - La conversation, code joint compris, est envoyée au service choisi. Après une bascule, le suivant la reçoit aussi.
@@ -157,7 +206,7 @@ En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inc
 
 ## Licence
 
-[MIT](LICENSE.txt) pour le code de ce dépôt. Les paquets qu'il télécharge gardent leur propre licence ; le SDK d'Anthropic est sous « tous droits réservés ».
+[MIT](LICENSE.txt) pour le code de ce dépôt. Les paquets qu'il utilise gardent leur propre licence ; le SDK d'Anthropic, sous « tous droits réservés », n'est pas redistribué : l'extension le télécharge avec ton accord.
 
 ---
 
