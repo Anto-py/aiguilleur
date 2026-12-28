@@ -16,7 +16,7 @@ function trim(messages, max = 60000) {
 }
 
 // ask(step, onText) appelle le service ; emit(event) informe l'interface.
-async function answer({ messages, text, attachedChars, previousTier, forced, minTier, resume, status, reserve, order, enabled, ask, decide, onLimit, emit }) {
+async function answer({ messages, text, attachedChars, previousTier, forced, minTier, resume, direct, status, reserve, order, enabled, ask, decide, onLimit, emit }) {
   let { tier, reasons } = classify(text, { attachedChars, previousTier });
   // Reprise après interruption : même niveau, et une autre IA que celle qui s'est arrêtée.
   if (resume) { tier = resume.tier || tier; reasons = ['reprise après interruption']; }
@@ -25,19 +25,28 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
     try { ({ tier, reasons } = await decide()); } catch (e) { reasons = [...reasons, `règles locales, modèle de décision indisponible : ${e.name === 'TimeoutError' ? 'trop lent' : e.message}`]; }
   }
   if (minTier) { tier = stronger(minTier); reasons = ['relance demandée']; }
+  // Des sous-agents demandés : il faut une IA capable de les diriger, et au moins un modèle moyen.
+  if (direct && !forced && tier === 'simple') { tier = 'moyenne'; reasons = [...reasons, 'sous-agents demandés']; }
   const prefs = { order, enabled };
   let steps, notes = [];
   if (forced && (!USABLE.includes(forced) || enabled?.[forced] === false)) throw new Error(`${NAMES[forced] || forced} n'est pas activé.`);
   if (forced) {
-    // Le choix manuel garde le modèle prévu pour ce niveau.
-    const model = candidates(tier, prefs).find((c) => c.provider === forced)?.model;
-    steps = [{ provider: forced, model, size: tier === 'simple' ? 'small' : 'large' }]; reasons = ['choix manuel'];
+    // Le choix manuel garde le modèle et la réflexion prévus pour ce niveau.
+    const planned = candidates(tier, prefs).find((c) => c.provider === forced);
+    steps = [{ model: undefined, ...planned, provider: forced, size: tier === 'simple' ? 'small' : 'large' }]; reasons = ['choix manuel'];
   }
   else ({ steps, notes } = plan(tier, status, reserve, prefs));
   const without = forced ? undefined : resume?.exclude;
   if (without) {
     steps = steps.filter((s) => s.provider !== without);
     if (!steps.length) throw new Error(`Aucune autre IA que ${NAMES[without]} n'est disponible pour reprendre : choisis-en une dans la liste du bas.`);
+  }
+  if (direct && !forced) {
+    const able = steps.filter((s) => s.provider !== 'ollama');
+    if (able.length && able.length < steps.length) {
+      if (steps[0].provider === 'ollama') notes = [...notes, 'Sous-agents demandés : Ollama ne les dirige pas, une autre IA répond.'];
+      steps = able;
+    }
   }
   const kept = trim(messages);
   // Une image, un PDF ou un fichier non textuel, dans la question ou l'historique renvoyé, demande Claude.
@@ -50,7 +59,7 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
   } else if (vision && !forced) {
     if (enabled?.claude === false) throw new Error('Cette pièce jointe n’est lue que par Claude Code, qui est désactivé.');
     const claude = steps.filter((s) => s.provider === 'claude');
-    steps = claude.length ? claude : [{ provider: 'claude', model: candidates(tier, prefs).find((c) => c.provider === 'claude')?.model, size: 'large' }];
+    steps = claude.length ? claude : [{ model: undefined, ...candidates(tier, prefs).find((c) => c.provider === 'claude'), provider: 'claude', size: 'large' }];
     reasons = [...reasons, 'pièce jointe pour Claude'];
   }
   const preferred = candidates(tier, prefs)[0];

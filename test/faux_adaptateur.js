@@ -10,10 +10,38 @@ const ask = (toolCall) => new Promise((resolve) => {
   waiting.set(id, resolve);
   send({ id, method: 'session/request_permission', params: { toolCall, options: ['allow_always', 'allow_once', 'reject_once'].map((kind) => ({ optionId: kind, kind })) } });
 });
-let cwd;
+let cwd, servers = [];
 const quota = (id) => send({ id, error: { code: -32003, message: 'Quota exceeded', data: { errorKind: 'rate_limit', rateLimit: { status: 'rejected', resetsAt: 4000000000, rateLimitType: 'seven_day_opus' } } } });
 
 async function prompt(id, text) {
+  if (text.includes('arrière-plan')) {
+    const meta = (toolName, parentToolUseId) => ({ claudeCode: { toolName, ...(parentToolUseId ? { parentToolUseId } : {}) } });
+    update({ sessionUpdate: 'tool_call', _meta: meta('Agent'), toolCallId: 'a1', kind: 'think', title: 'Lire', rawInput: { description: 'Lire', prompt: 'Lis' }, status: 'pending' });
+    update({ sessionUpdate: 'tool_call_update', _meta: meta('Agent'), toolCallId: 'a1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'Async agent launched successfully. (internal)' } }] });
+    update({ sessionUpdate: 'tool_call', _meta: meta('Read', 'a1'), toolCallId: 'r1', kind: 'read', title: 'Read a.js', status: 'pending' });
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'terminé' } });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
+  if (text.includes('interne')) {
+    // Formes relevées chez Claude Code.
+    const meta = (toolName, parentToolUseId) => ({ claudeCode: { toolName, ...(parentToolUseId ? { parentToolUseId } : {}) } });
+    update({ sessionUpdate: 'tool_call', _meta: meta('Agent'), toolCallId: 'a1', kind: 'think', title: 'Task', rawInput: {}, status: 'pending' });
+    update({ sessionUpdate: 'tool_call_update', _meta: meta('Agent'), toolCallId: 'a1', title: 'Lire agenda', rawInput: { description: 'Lire agenda', prompt: 'Lis src/agenda.js', subagent_type: 'Explore', run_in_background: false } });
+    update({ sessionUpdate: 'tool_call', _meta: meta('Read', 'a1'), toolCallId: 'r1', kind: 'read', title: 'Read src/agenda.js', status: 'pending' });
+    update({ sessionUpdate: 'tool_call_update', _meta: meta('Agent'), toolCallId: 'a1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: '45 secondes' } }] });
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'terminé' } });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
+  if (text.includes('confie')) {
+    const call = { toolCallId: 'd1', kind: 'execute', title: `${servers[0].name}: deleguer`, rawInput: { server: servers[0].name, tool: 'deleguer' } };
+    update({ sessionUpdate: 'tool_call', ...call, status: 'pending' });
+    note({ outcome: (await ask(call)).outcome });
+    // Plus long que le délai d'inactivité : seule la suspension du délai permet d'aller au bout.
+    if (text.includes('longtemps')) await new Promise((r) => setTimeout(r, 700));
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'd1', status: 'completed' });
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'terminé' } });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
   if (text.includes('attends')) return;
   if (text.includes('mode')) return update({ sessionUpdate: 'current_mode_update', currentModeId: 'bypassPermissions' });
   if (text.includes('quota seul')) return quota(id);
@@ -42,7 +70,7 @@ process.stdin.on('data', (d) => {
     if (!m.method) { waiting.get(m.id)(m.result); continue; }
     note({ method: m.method, params: m.params });
     if (m.method === 'initialize') note({ env: Object.fromEntries(Object.entries(process.env).filter(([k, v]) => /^ANTHROPIC|^CLAUDE_CONFIG/.test(k) || v.includes('cle-secrete'))) });
-    if (m.method === 'session/new') { cwd = m.params.cwd; send({ id: m.id, result: { sessionId: 's', configOptions: [{ id: 'model', category: 'model', currentValue: 'sonnet', options: [{ value: 'sonnet' }, { value: 'haiku' }, { value: 'gemini-4-neon' }] },
+    if (m.method === 'session/new') { cwd = m.params.cwd; servers = m.params.mcpServers; send({ id: m.id, result: { sessionId: 's', configOptions: [{ id: 'model', category: 'model', currentValue: 'sonnet', options: [{ value: 'sonnet' }, { value: 'haiku' }, { value: 'gemini-4-neon' }] },
       { id: 'effort', category: 'thought_level', currentValue: 'medium', options: [{ value: 'default' }, { value: 'low' }, { value: 'medium' }, { value: 'high' }] }] } }); }
     else if (m.method === 'session/set_mode' && m.params.modeId === 'auto' && process.env.FAUX_SANS_AUTO) send({ id: m.id, error: { code: -32602, message: 'mode indisponible' } });
     else if (m.method === 'session/prompt') prompt(m.id, m.params.prompt[0].text);

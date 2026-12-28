@@ -109,3 +109,18 @@ test('Opus bloqué : Sonnet reste essayé', () => {
   const p = plan('difficile', { claude: { models: { opus: { blocked: true } } } });
   assert.deepEqual(entries(p), ['codex', 'antigravity:gemini-4-neon-high', 'claude:sonnet']);
 });
+
+test('répartition : en moyenne, l’IA à qui il reste le plus passe devant ; pas en difficile', () => {
+  const status = { antigravity: { remaining: 0.3 }, codex: { remaining: 0.9 }, claude: { remaining: 0.6 } };
+  const order = { moyenne: ['antigravity', 'codex', 'claude'], difficile: ['antigravity', 'codex', 'claude'] };
+  const names = (tier) => plan(tier, status, 0.1, { order }).steps.map((s) => s.provider);
+  assert.deepEqual(names('moyenne'), ['codex', 'claude', 'antigravity']);
+  assert.match(plan('moyenne', status, 0.1, { order }).notes[0], /codex passe devant/);
+  assert.deepEqual(names('difficile'), ['antigravity', 'codex', 'claude']);
+});
+
+test('répartition : un quota estimé ou inconnu garde sa place', () => {
+  const status = { ollama: { remaining: 0.99, estimated: true }, codex: { remaining: 0.2 }, claude: { remaining: 0.8 } };
+  const order = { simple: ['codex', 'antigravity', 'ollama', 'claude'] };
+  assert.deepEqual(plan('simple', status, 0.1, { order }).steps.map((s) => s.provider), ['claude', 'antigravity', 'ollama', 'codex']);
+});

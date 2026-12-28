@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('module');
 
-const settings = {}, commands = {}, picks = [], menus = [], executed = [];
+const settings = {}, commands = {}, executed = [], panels = [];
 let provider;
 const vscode = {
   workspace: {
@@ -14,9 +14,27 @@ const vscode = {
   },
   window: {
     registerWebviewViewProvider: (_, p) => { provider = p; return {}; }, showWarningMessage: () => {},
-    // Répond avec le prochain choix prévu ; undefined vaut Échap.
-    showQuickPick: async (items) => { menus.push(items); const want = picks.shift(); return items.find((i) => (i.label || i) === want); },
+    createWebviewPanel: (viewType, title) => {
+      const posted = [];
+      let onMsg, onDispose;
+      const panel = {
+        viewType, title, revealed: 0, disposed: false, posted,
+        webview: {
+          cspSource: 'vscode-webview:',
+          asWebviewUri: (u) => String(u),
+          postMessage: (m) => posted.push(m),
+          onDidReceiveMessage: (fn) => { onMsg = fn; return {}; },
+        },
+        reveal: () => { panel.revealed += 1; },
+        onDidDispose: (fn) => { onDispose = fn; return {}; },
+        dispose: () => { panel.disposed = true; onDispose?.(); },
+        receive: (m) => onMsg(m),
+      };
+      panels.push(panel);
+      return panel;
+    },
   },
+  ViewColumn: { One: 1 },
   commands: { registerCommand: (id, fn) => { commands[id] = fn; return {}; }, executeCommand: async (id) => { executed.push(id); } },
   ConfigurationTarget: { Global: 1 },
   Uri: { file: (f) => f, joinPath: (...p) => p.join('/') },
@@ -51,8 +69,8 @@ async function chat(changes, fail = []) {
   });
   const state = () => { const d = {}; return { get: (k) => d[k], update: async (k, v) => { d[k] = v; } }; };
   // Aucun agent réel : chacun est remplacé, sauf celui que le test fournit.
-  Object.assign(A, { askCodexAgent: fake('codex'), askAntigravityAgent: fake('antigravity'), askOllamaAgent: fake('ollama') });
-  await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: '/x' }, secrets: { get: async () => 'clé' } });
+  Object.assign(A, { askCodexAgent: fake('codex'), askAntigravityAgent: fake('antigravity'), askOllamaAgent: fake('ollama'), listCodexModels: async () => [{ id: 'codex-1' }] });
+  await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: '/x' }, extensionUri: '/ext', secrets: { get: async () => 'clé' } });
   const posted = [];
   provider.view = { webview: { postMessage: (m) => posted.push(m) } };
   return { calls, asked, posted, ask: (forced) => provider.onMessage({ type: 'ask', text: 'question', forced }) };
@@ -98,20 +116,31 @@ test('un modèle Claude réglé pour Antigravity n’est pas utilisé', async ()
   assert.deepEqual(c.asked, ['']);
 });
 
-test('composer un ordre : les choix sont enregistrés dans l’ordre, sans les Claude d’Antigravity', async () => {
+test('composer l’ordre : ouvre un onglet dédié, réutilisé ensuite, et enregistre sur demande', async () => {
   await chat({});
-  menus.length = 0;
-  picks.push('difficile', 'Claude Code · opus', 'Antigravity · gemini-4-neon-high', '$(check) Enregistrer');
+  panels.length = 0;
   await commands['aiguilleur.composeOrder']();
+  assert.equal(panels.length, 1);
+  const panel = panels[0];
+  await panel.receive({ type: 'ready' });
+  const modelsMsg = panel.posted.find((m) => m.type === 'models');
+  const allEntries = modelsMsg.groups.flatMap((g) => g.items.map((i) => i.entry));
+  assert.ok(!allEntries.some((e) => e.startsWith('antigravity:claude')));
+  await panel.receive({ type: 'save', order: { simple: ['ollama:petit:1'], moyenne: ['codex'], difficile: ['claude:opus', 'antigravity:gemini-4-neon-high'] } });
   assert.deepEqual(settings['order.difficile'], ['claude:opus', 'antigravity:gemini-4-neon-high']);
-  assert.ok(!menus[1].some((i) => i.entry?.startsWith('antigravity:claude')));
+  await commands['aiguilleur.composeOrder']();
+  assert.equal(panels.length, 1);
+  assert.equal(panel.revealed, 1);
 });
 
-test('composer puis Échap ne change rien', async () => {
+test('fermer l’onglet sans enregistrer ne modifie rien ; le bouton du chat lance la commande', async () => {
   await chat({});
-  picks.push('simple', 'Claude Code · opus');
+  panels.length = 0;
   await commands['aiguilleur.composeOrder']();
+  panels[0].dispose();
   assert.equal(settings['order.simple'], undefined);
+  await provider.onMessage({ type: 'compose' });
+  assert.deepEqual(executed.slice(-1), ['aiguilleur.composeOrder']);
 });
 
 test('la liste de « agy models » est lue, sans sa ligne d’attente', () => {

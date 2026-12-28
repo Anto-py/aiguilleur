@@ -51,7 +51,7 @@ Pour Ollama : clique sur l'icône de clé en haut du chat, puis lance « Aiguill
 | Moyenne | Antigravity (Neon, effort moyen), Codex, Ollama (gros modèle), Claude Sonnet |
 | Difficile | Claude Opus, Codex, Antigravity (Neon, effort élevé), Claude Sonnet |
 
-Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`. La commande « Aiguilleur : Composer l'ordre des modèles » les compose à partir des modèles disponibles. Un interrupteur par IA (`aiguilleur.*.enabled`) ; désactiver Ollama coupe aussi le modèle de décision. Les modèles Claude d'Antigravity sont écartés.
+Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`. Pour Claude Code et Codex, un niveau de réflexion peut suivre (`claude:opus@high`, `codex@low`) : il se choisit sur la carte du modèle. Chez Antigravity, le niveau fait partie du nom du modèle (`antigravity:gemini-4-neon-high`) : il se choisit aussi sur la carte, parmi les variantes que le service annonce, et le sélecteur ne montre qu'un seul `gemini-4-neon`. La commande « Aiguilleur : Composer l'ordre des modèles » les compose à partir des modèles disponibles. Un interrupteur par IA (`aiguilleur.*.enabled`) ; désactiver Ollama coupe aussi le modèle de décision. Les modèles Claude d'Antigravity sont écartés.
 
 | Niveau | Demandes |
 |---|---|
@@ -63,7 +63,9 @@ Les règles locales ne voient que des mots : sans Clef, une demande qu'elles ne 
 
 La difficulté est jugée par **Clef**, un modèle de décision sur Ollama Cloud. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Le modèle se choisit dans le réglage `aiguilleur.decision.model` (`clef-2` par défaut, ou `clef`). Pour n'utiliser que les règles : réglage `aiguilleur.decision.mode` sur `regles`.
 
-Un service qui a atteint sa limite est écarté jusqu'à sa remise à zéro (une heure si la date est inconnue). Sous 10 % restants, il passe en dernier. 
+Un service qui a atteint sa limite est écarté jusqu'à sa remise à zéro (une heure si la date est inconnue). Sous 10 % restants, il passe en dernier.
+
+**Répartition** : en tâche simple ou moyenne, parmi les IA dont le quota est **lu**, celle à qui il reste le plus passe devant. Une IA au quota estimé (Ollama) ou inconnu garde sa place. En tâche difficile, ton ordre est suivi tel quel.
 
 ## Agent
 
@@ -74,7 +76,7 @@ Avec un dossier ouvert et approuvé, l'IA choisie agit sur ses fichiers.
 | Claude Code | adaptateur ACP | mode « auto » | `CLAUDE.md`, skills, hooks, MCP |
 | Antigravity | `agy acp`, réglages isolés | mode « auto » | `AGENTS.md` du projet |
 | Codex | adaptateur ACP, configuration isolée | bac à sable limité au projet | `AGENTS.md` du projet |
-| Ollama Cloud | programme de Claude Code, configuration à part | pas de mode libre | `CLAUDE.md` et réglages du projet |
+| Ollama Cloud | programme de Claude Code, configuration à part | bac à sable de Claude Code, limité au projet | `CLAUDE.md` et réglages du projet |
 
 | Réglage `aiguilleur.agent.level` | Sans demander | Demandé |
 |---|---|---|
@@ -82,6 +84,7 @@ Avec un dossier ouvert et approuvé, l'IA choisie agit sur ses fichiers.
 | Prudent | lire, commandes de lecture | en plus, chaque modification |
 
 - **Libre (filtré)** : l'agent agit seul, avec le filtre propre à chaque IA (tableau ci-dessus). Claude peut alors agir hors du projet et par les services MCP ; son filtre peut se tromper. Tes interdictions et tes règles « à confirmer » de Claude restent actives.
+- Avec Ollama Cloud en libre, l'agent agit dans le bac à sable de Claude Code : il modifie le projet sans demander, l'écriture hors du projet est bloquée par macOS (Claude Code te demande alors l'accord pour sortir du bac à sable), et toute commande réseau (installation, envoi) demande ton accord. La lecture hors du projet reste possible.
 - Codex, hors mode libre, demande aussi avant de lire un fichier, et un refus arrête son tour.
 - Antigravity et Codex ignorent tes autorisations personnelles et celles du projet.
 - Sans git, « Équilibré » se comporte comme « Prudent ».
@@ -91,11 +94,24 @@ Avec un dossier ouvert et approuvé, l'IA choisie agit sur ses fichiers.
 - Interrompu après avoir agi, l'agent ne passe pas le relais : il montre les fichiers modifiés, les commandes et leur sort, puis propose **Continuer**.
 - **Continuer** : en « Auto », une autre IA reprend au même niveau ; la liste du bas permet d'en imposer une. Elle reçoit ce qui a été fait, avec la consigne de vérifier avant d'agir. Vérifie quand même le résultat (`git diff`).
 
+## Sous-agents
+
+L'agent principal peut confier une mission à un **sous-agent** : une autre IA, au contexte vierge, choisie selon la difficulté de la mission, ton ordre et tes quotas. Cela allège son contexte et répartit la consommation.
+
+- **Quand** : pour les demandes jugées difficiles, ou quand ta demande parle de sous-agents ou de déléguer. Claude Code, Codex et Antigravity peuvent diriger ; Ollama exécute seulement. Si tu demandes des sous-agents et qu’Ollama est en tête, l’IA suivante de ton ordre répond.
+- **Ce que tu vois** : une carte par sous-agent, avec sa mission, l'IA, son action en cours et son état (en cours, attend ton accord, terminé, échec, arrêté). Elle se déplie pour le détail et la réponse reçue, et reste dans l'historique.
+- **Accords** : déléguer ne demande rien. Les commandes et écritures du sous-agent suivent le même réglage de permissions que l'agent principal.
+- Un seul sous-agent travaille à la fois, et il ne délègue pas. « Arrêter » arrête aussi les sous-agents.
+- Si un sous-agent a modifié un fichier et que l'agent principal tombe, aucune autre IA ne reprend seule : utilise « Continuer ».
+- **La mission est envoyée au fournisseur du sous-agent**, qui peut différer de celui de l'agent principal.
+- **Sous-agents internes** (lancés par le programme lui-même) : ils ont aussi leur carte. Claude Code et Ollama transmettent mission, action en cours et réponse ; Antigravity, la mission seulement. Ceux de Codex sont coupés pendant qu’il dirige.
+- Réglage `aiguilleur.delegation.enabled` pour tout couper.
+
 ## En bas du panneau
 
 | Élément | Ce qu'il fait |
 |---|---|
-| Réflexion | Niveau demandé au modèle. « Auto » garde le réglage de chaque service et le modèle de la liste d'ordre. Sinon, le niveau le plus proche que le modèle propose. |
+| Réflexion | Niveau demandé au modèle, qui l'emporte sur l'ordre des modèles. « Auto » suit le niveau écrit dans l'ordre, sinon le réglage de chaque service. Sinon, le niveau le plus proche que le modèle propose. |
 | Permissions | Équilibré, prudent ou libre (voir « Agent »). |
 | Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter). |
 | Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. Il signale les anciens messages non renvoyés (au-delà de 60 000 caractères). Taille totale inconnue pour Antigravity. Détail en jetons au survol. |

@@ -45,3 +45,13 @@ body.drag{outline:2px dashed var(--vscode-focusBorder);outline-offset:-4px}
 #agent{min-width:0}
 #agent.on{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #agent.off{color:var(--vscode-editorWarning-foreground)}#agent button{font-size:11px;padding:1px 8px;margin-left:8px}
+.subs{margin:0 0 8px;font-size:11px}.subs-title{color:var(--vscode-descriptionForeground);margin-bottom:3px}
+.sub{border:1px solid var(--vscode-panel-border);border-left:3px solid var(--vscode-charts-blue);border-radius:3px;padding:3px 7px;margin-bottom:3px}
+.sub.waiting{border-left-color:var(--vscode-charts-orange)}.sub.done{border-left-color:var(--vscode-charts-green)}.sub.failed{border-left-color:var(--vscode-charts-red)}.sub.stopped,.sub.launched{border-left-color:var(--vscode-panel-border)}
+.sub summary{cursor:pointer;display:grid;grid-template-columns:auto 1fr auto;column-gap:6px;align-items:baseline;list-style:none}
+.sub summary::-webkit-details-marker{display:none}
+.sub-goal{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sub[open] .sub-goal{white-space:normal}
+.sub-who{color:var(--vscode-descriptionForeground);white-space:nowrap}
+.sub-now{grid-column:2/4;color:var(--vscode-descriptionForeground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub.waiting .sub-now{color:var(--vscode-editorWarning-foreground)}.sub.failed .sub-now{color:var(--vscode-errorForeground);white-space:normal}
+.sub-field{margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}

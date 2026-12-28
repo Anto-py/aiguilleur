@@ -129,7 +129,7 @@ class Quota {
       out[p] = o;
     }
     const sp = this.ollamaSpend(cfg.prices, cfg.resetDay);
-    Object.assign(out.ollama, { tokens: sp.total });
+    Object.assign(out.ollama, { tokens: sp.total, estimated: true });
     if (sp.complete && cfg.budget > 0) Object.assign(out.ollama, { usd: sp.usd, remaining: Math.max(0, 1 - sp.usd / cfg.budget) });
     return out;
   }

@@ -6,11 +6,12 @@ const { fileURLToPath } = require('url');
 const F = require('./pieces');
 const P = require('./providers');
 const A = require('./agent');
+const D = require('./delegation');
 const { editedPaths, insideProject } = require('./policy');
 const { Quota } = require('./quota');
 const { answer, NAMES } = require('./engine');
 const { USABLE, TIERS, excluded } = require('./router');
-const { composeOrder } = require('./compose');
+const { ComposeEditor } = require('./compose');
 
 const KEY = 'aiguilleur.ollamaKey';
 const EFFORTS = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -28,6 +29,7 @@ const cfg = () => {
     reserve: c.get('reservePercent') / 100, timeoutMs: c.get('timeoutSeconds') * 1000,
     level: PANEL.level[1].includes(c.get('agent.level')) ? c.get('agent.level') : 'equilibre',
     effort: EFFORTS.includes(c.get('reasoning')) && c.get('reasoning') !== 'auto' ? c.get('reasoning') : undefined,
+    delegation: c.get('delegation.enabled') !== false,
     enabled: Object.fromEntries(USABLE.map((p) => [p, c.get(`${p}.enabled`) !== false])),
     order: Object.fromEntries(TIERS.map((t) => [t, c.get(`order.${t}`)])),
   };
@@ -50,6 +52,7 @@ function agentState(c) {
 }
 
 const RESUME = 'Continuer la tâche interrompue.';
+const STATES = { running: 'en cours', waiting: 'attend un accord', done: 'terminé', failed: 'échec', stopped: 'arrêté', launched: 'lancé' };
 // Ce que reçoit l'IA qui reprend. Les fichiers et actions de la précédente figurent dans l'historique.
 const handoff = (name) => `Un autre agent (${name}) a été interrompu avant d'avoir fini la demande ci-dessus. Termine-la à sa place.
 Avant d'agir, lis les fichiers concernés pour vérifier leur état réel : ne refais pas ce qui est fait et n'annule rien.
@@ -75,6 +78,7 @@ class Chat {
     this.cwd = path.join(this.store, 'vide');
     this.asks = new Map();
     this.askId = 0;
+    this.subId = 0;
     this.pieces = path.join((ctx.storageUri || ctx.globalStorageUri).fsPath, 'pieces');
     this.pending = []; // pièces jointes à la prochaine question
   }
@@ -102,8 +106,8 @@ class Chat {
     await vscode.workspace.getConfiguration('aiguilleur').update(allowed[0], value, vscode.ConfigurationTarget.Global);
     this.sendQuota();
   }
-  askUser(call, root, provider) {
-    const id = ++this.askId, payload = { type: 'permission', id, provider, ...describe(call, root) };
+  askUser(call, root, provider, sub) {
+    const id = ++this.askId, payload = { type: 'permission', id, provider, sub, ...describe(call, root) };
     return new Promise((resolve) => { this.asks.set(id, { resolve, payload }); this.post(payload); });
   }
   reply(id, ok) { const ask = this.asks.get(id); if (ask) { this.asks.delete(id); ask.resolve(ok === true); } }
@@ -123,7 +127,8 @@ class Chat {
 <div id="quota" aria-label="Quotas"></div><main id="log" aria-live="polite"></main>
 <form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser un fichier)" aria-label="Question"></textarea>
 <div class="bar"><select id="who" aria-label="Service" title="IA qui répond"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
-<select id="effort" aria-label="Réflexion" title="Niveau de réflexion, à partir de la prochaine question"><option value="auto">Réfl. auto</option><option value="low">Réfl. légère</option><option value="medium">Réfl. moyenne</option><option value="high">Réfl. forte</option><option value="xhigh">Réfl. très forte</option><option value="max">Réfl. maximale</option></select>
+<button type="button" id="order" class="ghost icon" title="Composer l’ordre des modèles" aria-label="Composer l’ordre des modèles"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h7M2.5 12h4.5"/><path d="M12.5 7.5v5M10.7 10.7 12.5 12.5l1.8-1.8"/></svg></button>
+<select id="effort" aria-label="Réflexion" title="Niveau de réflexion, à partir de la prochaine question. « Auto » suit l’ordre des modèles."><option value="auto">Réfl. auto</option><option value="low">Réfl. légère</option><option value="medium">Réfl. moyenne</option><option value="high">Réfl. forte</option><option value="xhigh">Réfl. très forte</option><option value="max">Réfl. maximale</option></select>
 <select id="level" aria-label="Permissions" title="Permissions : ce que l’agent fait sans demander"><option value="equilibre">Équilibré</option><option value="prudent">Prudent</option><option value="libre">Libre (filtré)</option></select>
 <button type="button" id="pick" class="ghost icon" title="Joindre un fichier de l’ordinateur" aria-label="Joindre un fichier"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M12.5 7.5 8 12a3 3 0 0 1-4.2-4.2l5-5a2 2 0 0 1 2.8 2.8l-5 5a1 1 0 0 1-1.4-1.4L9.5 5"/></svg></button>
 <button type="button" id="attach" class="ghost icon" title="Joindre la sélection, ou le fichier ouvert" aria-label="Joindre le code">&lt;/&gt;</button>
@@ -137,6 +142,7 @@ class Chat {
   async onMessage(m) {
     if (m.type === 'ready') {
       this.post({ type: 'load', items: this.items, busy: !!this.abort });
+      for (const sub of this.turn?.subs || []) this.post({ type: 'sub', sub });
       for (const { payload } of this.asks.values()) this.post(payload);
       this.postPending(); this.sendQuota(); this.refresh();
     }
@@ -152,6 +158,7 @@ class Chat {
     else if (m.type === 'drop') this.addSources(m.files.map((f) => ({ name: String(f.name), data: Buffer.from(String(f.data), 'base64') })));
     else if (m.type === 'detach') this.detach(m.id);
     else if (m.type === 'set') await this.set(m.key, m.value);
+    else if (m.type === 'compose') await vscode.commands.executeCommand('aiguilleur.composeOrder');
     else if (m.type === 'copy') await vscode.env.clipboard.writeText(String(m.text));
   }
 
@@ -202,7 +209,8 @@ class Chat {
       const files = F.piecesOf(i);
       const content = [i.handoff ? handoff(NAMES[this.items[n - 1].provider]) : i.text, ...files.map(F.describePiece),
         ...(i.changed?.length ? [`[Fichiers modifiés par l'agent : ${i.changed.join(', ')}]`] : []),
-        ...(i.actions?.length ? [`[Actions de l'agent :\n${i.actions.join('\n')}]`] : [])].join('\n\n');
+        ...(i.actions?.length ? [`[Actions de l'agent :\n${i.actions.join('\n')}]`] : []),
+        ...(i.subs?.length ? [`[Missions confiées à des sous-agents :\n${i.subs.map((s) => `${s.objectif.slice(0, 200)} : ${STATES[s.state]}`).join('\n')}]`] : [])].join('\n\n');
       return { role: i.role, content, media: F.mediaOf(files) };
     });
     const texts = F.piecesOf(user).filter((f) => f.kind === 'text');
@@ -211,34 +219,36 @@ class Chat {
     try {
       await this.prepare();
       const status = this.quota.status(c);
-      // Le modèle de décision tourne sur Ollama : désactiver Ollama le coupe aussi.
-      const decide = !stopped && c.decisionMode === 'modele' && c.enabled.ollama && !status.ollama.blocked ? async () => {
-        const d = await P.decideTier({ text: user.text, attached, previousQuestion: prevUser?.text, previousTier: prev?.tier,
-          model: c.decisionModel, key: await this.ctx.secrets.get(KEY), signal: abort.signal });
-        this.quota.addOllama(c.decisionModel, d.usage, c.resetDay);
-        return d;
-      } : undefined;
+      const decide = stopped ? undefined : this.decider(c, status, abort.signal,
+        { text: user.text, attached, previousQuestion: prevUser?.text, previousTier: prev?.tier });
+      // Les sous-agents de cette question, et ce qu'ils ont modifié.
+      const turn = (this.turn = { subs: [], changed: new Set(), acted: false });
+      const asked = D.ASKED.test(user.text);
+      let tier;
       if (F.piecesOf(user).some((f) => f.kind === 'other') && (!projectRoot() || !c.enabled.claude)) {
         throw new Error('Ce type de fichier (ou un texte de plus de 50 000 caractères) demande l’agent : ouvre un dossier approuvé, avec Claude Code activé.');
       }
       const r = await answer({ decide,
         messages, text: user.text, attachedChars: chars, previousTier: prev?.tier,
         resume: stopped && { tier: stopped.tier, exclude: stopped.provider },
+        direct: asked && c.delegation && !!projectRoot(),
         forced: forced || undefined, minTier, status, reserve: c.reserve, order: c.order, enabled: c.enabled,
-        emit: (e) => this.post(e),
+        emit: (e) => { if (e.type === 'start') tier = e.tier; this.post(e); },
         onLimit: (p, at, fam) => this.quota.block(p, at ? at * 1000 : undefined, fam),
-        ask: (step, msgs, onText) => this.call(step, msgs, onText, c, abort.signal),
+        ask: (step, msgs, onText) => this.orchestrate(step, msgs, onText, c, abort.signal, { turn, give: tier === 'difficile' || asked }),
       });
-      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: r.notes, fallback: r.fallback, agent: r.agent, acted: r.acted, changed: r.changed, context: r.context, dropped: r.dropped };
+      this.settle(turn);
+      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: r.notes, fallback: r.fallback, agent: r.agent, acted: r.acted, changed: r.changed, context: r.context, dropped: r.dropped, ...(turn.subs.length ? { subs: turn.subs } : {}) };
       this.items.push(item);
       this.post({ type: 'done', item });
     } catch (e) {
+      this.settle(this.turn);
       if (e.acted) {
         // L'agent a déjà agi : la question reste, avec ce qui a changé.
         const why = e.kind === 'cancel' ? 'arrêt demandé' : e.kind === 'limit' ? 'limite atteinte' : e.message;
         if (e.kind === 'limit') this.quota.block(e.provider, e.resetsAt ? e.resetsAt * 1000 : undefined, e.family);
         this.items.push({ role: 'assistant', text: `${e.text ? `${e.text}\n\n` : ''}**Interrompu :** ${why}. Vérifie ce qui a été fait avant de continuer.`,
-          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, changed: e.changed, actions: e.actions });
+          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, changed: e.changed, actions: e.actions, ...(this.turn?.subs.length ? { subs: this.turn.subs } : {}) });
         this.post({ type: 'load', items: this.items });
       } else {
         this.items.pop(); // la question revient dans le champ de saisie, ou le bouton « Continuer » reparaît
@@ -250,6 +260,7 @@ class Chat {
     } finally {
       this.denyAll();
       this.abort = undefined;
+      this.turn = undefined;
       this.post({ type: 'busy', busy: false });
       await this.ctx.workspaceState.update('chat', this.items.slice(-60));
       this.sendQuota();
@@ -257,16 +268,102 @@ class Chat {
     }
   }
 
-  async call(step, messages, onText, c, signal) {
-    const base = { messages, onText, signal, cwd: this.cwd, timeoutMs: c.timeoutMs, effort: c.effort };
+  // La carte d'un sous-agent interne au programme qui répond.
+  internal(sub, provider) {
+    if (!this.turn) return;
+    let card = this.turn.subs.find((s) => s.id === sub.id);
+    if (!card) this.turn.subs.push((card = { interne: true, provider }));
+    Object.assign(card, sub);
+    this.post({ type: 'sub', sub: card });
+  }
+  // La réponse est finie : plus rien ne tourne.
+  settle(turn) { for (const s of turn?.subs || []) if (s.state === 'running' || s.state === 'waiting') Object.assign(s, { state: s.background ? 'launched' : 'stopped', action: undefined }); }
+
+  // Qui juge la difficulté, pour une question comme pour une mission.
+  decider(c, status, signal, question) {
+    // Le modèle de décision tourne sur Ollama : désactiver Ollama le coupe aussi.
+    if (c.decisionMode !== 'modele' || !c.enabled.ollama || status.ollama.blocked) return undefined;
+    return async () => {
+      const d = await P.decideTier({ ...question, model: c.decisionModel, key: await this.ctx.secrets.get(KEY), signal });
+      this.quota.addOllama(c.decisionModel, d.usage, c.resetDay);
+      return d;
+    };
+  }
+
+  // L'agent principal, avec l'outil « deleguer » s'il y a droit. Ollama ne dirige pas : ses petits modèles exécutent.
+  async orchestrate(step, messages, onText, c, signal, { turn, give }) {
+    if (!give || !c.delegation || !projectRoot() || step.provider === 'ollama') return this.call(step, messages, onText, c, signal);
+    let hold;
+    const delegation = await D.startDelegation({ node: A.command(), signal, handle: (mission, stop) => this.delegate(mission, c, stop, turn, hold) });
+    let r;
+    try {
+      r = await this.call(step, messages, onText, c, signal, { delegation, hold: (h) => { hold = h; } });
+    } catch (e) {
+      await delegation.close();
+      // Un sous-agent a modifié quelque chose : pas de relais automatique, qui le referait.
+      if (turn.acted) Object.assign(e, { acted: true, changed: [...new Set([...(e.changed || []), ...turn.changed])] });
+      throw e;
+    }
+    await delegation.close();
+    if (turn.acted) Object.assign(r, { acted: true, changed: [...new Set([...(r.changed || []), ...turn.changed])] });
+    return r;
+  }
+
+  // Une mission : mêmes niveaux, ordre, quotas et accords qu'une question, sans le droit de déléguer.
+  async delegate(mission, c, signal, turn, hold) {
+    const card = { id: ++this.subId, state: 'running', objectif: mission.objectif, fichiers: mission.fichiers, limites: mission.limites, attendu: mission.reponse_attendue };
+    const update = (patch) => { Object.assign(card, patch); this.post({ type: 'sub', sub: card }); };
+    const keep = ({ acted, changed }) => { turn.acted = turn.acted || !!acted; for (const f of changed || []) turn.changed.add(f); };
+    turn.subs.push(card);
+    update({});
+    hold?.pause();
+    try {
+      const status = this.quota.status(c);
+      const r = await answer({
+        decide: this.decider(c, status, signal, { text: mission.objectif }),
+        messages: [{ role: 'user', content: D.prompt(mission) }], text: mission.objectif,
+        status, reserve: c.reserve, order: c.order, enabled: c.enabled,
+        emit: (e) => { if (e.type === 'start') update({ provider: e.provider, model: e.model, tier: e.tier, action: undefined }); },
+        onLimit: (p, at, fam) => this.quota.block(p, at ? at * 1000 : undefined, fam),
+        ask: async (step, msgs, onText) => {
+          const done = await this.call(step, msgs, onText, c, signal, { sub: card, update });
+          // Une réponse vide ne sert à rien : l'IA suivante prend la mission.
+          if (done.empty && !done.acted) throw new Error('réponse vide');
+          return done;
+        },
+      });
+      keep(r);
+      // Arrêté sur un refus : la mission n'est pas faite.
+      update({ state: r.halted ? 'failed' : 'done', error: r.halted ? 'arrêté sur une action refusée' : undefined,
+        provider: r.provider, model: r.model, action: undefined, changed: r.changed, result: r.text.slice(0, 4000) });
+      const who = `${NAMES[r.provider]}${r.model ? ` (${r.model})` : ''}`;
+      return { isError: !!r.halted, text: `Sous-agent : ${who}.${r.halted ? ' Mission non terminée : une action a été refusée.' : ''}\n\n${r.text}\n\nFichiers modifiés, relevés par Aiguilleur : ${r.changed?.join(', ') || 'aucun'}.` };
+    } catch (e) {
+      keep(e);
+      const why = e.kind === 'cancel' ? 'arrêt demandé' : e.message;
+      update({ state: signal.aborted ? 'stopped' : 'failed', action: undefined, error: why, changed: e.changed });
+      return { isError: true, text: `Le sous-agent a échoué : ${why}.${e.changed?.length ? ` Il avait déjà modifié : ${e.changed.join(', ')}. Vérifie avant de refaire.` : ''}` };
+    } finally { hold?.resume(); }
+  }
+
+  async call(step, messages, onText, c, signal, { delegation, hold, sub, update } = {}) {
+    const base = { messages, onText, signal, cwd: this.cwd, timeoutMs: c.timeoutMs,
+      // Le menu du panneau l'emporte ; sur « auto », c'est le niveau écrit dans l'ordre des modèles.
+      effort: c.effort || step.effort };
     let r;
     // Dans un dossier approuvé, chaque IA agit ; sinon, elle ne fait que répondre.
     const root = projectRoot();
-    const agent = { root, level: c.level,
-      onTool: (tool) => this.post({ type: 'tool', ...tool }),
-      onNote: (text) => this.post({ type: 'agent-note', text }),
-      onContext: (context) => this.post({ type: 'context', context }),
-      onPermission: (call) => this.askUser(call, root, step.provider) };
+    // Un sous-agent écrit dans sa carte, pas dans la réponse, et a ses propres dossiers de réglages.
+    const home = (name) => path.join(this.store, sub ? `${name}-sous-agent` : name);
+    const agent = { root, level: c.level, delegation, hold,
+      onSubagent: sub ? undefined : (s) => this.internal(s, step.provider),
+      onTool: sub ? (tool) => { if (!tool.hidden) update({ action: tool.title }); } : (tool) => this.post({ type: 'tool', ...tool }),
+      onNote: sub ? (note) => update({ note }) : (text) => this.post({ type: 'agent-note', text }),
+      onContext: sub ? () => {} : (context) => this.post({ type: 'context', context }),
+      onPermission: sub ? async (call) => {
+        update({ state: 'waiting' });
+        try { return await this.askUser(call, root, step.provider, sub.id); } finally { update({ state: 'running' }); }
+      } : (call) => this.askUser(call, root, step.provider) };
     if (step.provider === 'claude') {
       let overage = false;
       const onQuota = (i) => {
@@ -281,14 +378,14 @@ class Chat {
     } else if (step.provider === 'antigravity') {
       const chosen = step.model || c.agyModel;
       const agy = { ...base, cmd: c.agyPath, model: excluded('antigravity', chosen) ? '' : chosen };
-      r = root ? await A.askAntigravityAgent({ ...agy, ...agent, home: path.join(this.store, 'antigravity') }) : await P.askAntigravity(agy);
+      r = root ? await A.askAntigravityAgent({ ...agy, ...agent, home: home('antigravity') }) : await P.askAntigravity(agy);
     } else if (step.provider === 'codex') {
-      const codex = { ...base, cmd: c.codexPath, model: step.model, home: path.join(this.store, 'codex') };
+      const codex = { ...base, cmd: c.codexPath, model: step.model, home: home('codex') };
       r = await A.askCodexAgent(root ? { ...codex, ...agent }
         : { ...codex, root: this.cwd, level: 'chat', system: P.SYSTEM, onPermission: async () => false });
     } else {
       const ollama = { ...base, model: step.model || (step.size === 'small' ? c.small : c.large), key: await this.ctx.secrets.get(KEY) };
-      r = root ? await A.askOllamaAgent({ ...ollama, ...agent, cmd: c.claudePath, configDir: path.join(this.store, 'ollama') }) : await P.askOllama(ollama);
+      r = root ? await A.askOllamaAgent({ ...ollama, ...agent, cmd: c.claudePath, configDir: home('ollama') }) : await P.askOllama(ollama);
       if (r.usage) this.quota.addOllama(r.model, r.usage, c.resetDay);
       // La taille annoncée par le programme de Claude ne vaut pas pour ces modèles.
       if (r.context) r.context.size = await P.ollamaContextSize(r.model);
@@ -322,20 +419,25 @@ class Chat {
 
 async function activate(ctx) {
   const chat = new Chat(ctx);
+  const compose = new ComposeEditor({
+    vscode, ctx, P,
+    getConfig: cfg,
+    getStatus: (c) => chat.quota.status(c),
+    getKey: () => ctx.secrets.get(KEY),
+    getCwd: async () => { await chat.prepare(); return chat.cwd; },
+    getCodexModels: (c, cwd) => A.listCodexModels({ cmd: c.codexPath, root: cwd, home: path.join(chat.store, 'codex') }),
+  });
   const reg = (id, fn) => ctx.subscriptions.push(vscode.commands.registerCommand(id, fn));
   ctx.subscriptions.push(vscode.window.registerWebviewViewProvider('aiguilleur.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
-  ctx.subscriptions.push({ dispose: () => chat.abort?.abort() });
-  ctx.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('aiguilleur')) chat.refresh(); }));
+  ctx.subscriptions.push({ dispose: () => { chat.abort?.abort(); compose.panel?.dispose?.(); } });
+  ctx.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration('aiguilleur')) { chat.refresh(); compose.sync(); }
+  }));
   for (const event of ['onDidChangeWorkspaceFolders', 'onDidGrantWorkspaceTrust']) {
     const listener = vscode.workspace[event]?.(() => chat.sendQuota());
     if (listener) ctx.subscriptions.push(listener);
   }
-  reg('aiguilleur.composeOrder', async () => {
-    const c = cfg();
-    await chat.prepare();
-    const codexModels = () => A.listCodexModels({ cmd: c.codexPath, root: chat.cwd, home: path.join(chat.store, 'codex') });
-    await composeOrder({ vscode, P, c, cwd: chat.cwd, key: await ctx.secrets.get(KEY), codexModels });
-  });
+  reg('aiguilleur.composeOrder', () => compose.open());
   reg('aiguilleur.newChat', () => chat.newChat());
   // Clic droit dans l'explorateur : VSCodium passe le fichier cliqué, puis toute la sélection.
   reg('aiguilleur.attachFile', async (uri, selected) => {

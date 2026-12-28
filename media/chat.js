@@ -3,6 +3,7 @@ const vs = acquireVsCodeApi();
 const $ = (id) => document.getElementById(id);
 const log = $('log'), input = $('input');
 let files = [], busy = false, live;
+const subs = new Map(); // les sous-agents de la question en cours
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 
@@ -50,6 +51,38 @@ function markdown(src) {
 const NAMES = { claude: 'Claude Code', antigravity: 'Antigravity', ollama: 'Ollama Cloud', codex: 'Codex' };
 const TIER = { simple: 'tâche simple', moyenne: 'tâche moyenne', difficile: 'tâche difficile' };
 
+const SUB = { running: ['●', 'en cours'], waiting: ['◐', 'attend ton accord'], done: ['✓', 'terminé'], failed: ['✕', 'échec'], stopped: ['■', 'arrêté'], launched: ['○', 'lancé, fin non transmise'] };
+// Une carte par sous-agent : sa mission, l'IA qui la traite, ce qu'il fait. Le détail se déplie.
+function subCard(s, open) {
+  const [icon, state] = SUB[s.state];
+  const card = el('details', `sub ${s.state}`);
+  card.dataset.id = s.id; card.open = open;
+  const top = el('summary');
+  const who = s.interne ? `${BRIEF[s.provider]} · interne${s.role ? `, ${s.role}` : ''}`
+    : s.provider ? [NAMES[s.provider], s.model].filter(Boolean).join(' · ') : 'choix de l’IA…';
+  const now = s.state === 'failed' && s.error ? `${state} : ${s.error}` : s.state === 'running' && s.action ? s.action : state;
+  top.append(el('span', 'sub-icon', icon), el('span', 'sub-goal', s.objectif), el('span', 'sub-who', who), el('span', 'sub-now', now));
+  card.append(top);
+  for (const [label, text] of [['Mission', s.mission], ['Fichiers', s.fichiers], ['Limites', s.limites], ['Réponse attendue', s.attendu], ['Note', s.note],
+    ['Fichiers modifiés', s.changed?.join(', ')], ['Réponse reçue', s.result]]) {
+    if (!text) continue;
+    const line = el('div', 'sub-field'); line.append(el('b', '', `${label} : `), text); card.append(line);
+  }
+  return card;
+}
+function subPanel(list, previous) {
+  const open = new Set([...(previous?.querySelectorAll('details[open]') || [])].map((d) => d.dataset.id));
+  const panel = el('div', 'subs');
+  const done = list.filter((s) => s.state === 'done').length;
+  panel.append(el('div', 'subs-title', `Sous-agents · ${done} terminé${done > 1 ? 's' : ''} sur ${list.length}`), ...list.map((s) => subCard(s, open.has(String(s.id)))));
+  return panel;
+}
+function drawSubs() {
+  if (!subs.size) return;
+  const panel = subPanel([...subs.values()], live.subs);
+  if (live.subs) live.subs.replaceWith(panel); else live.box.insertBefore(panel, live.actions);
+  live.subs = panel;
+}
 function head(box, it) {
   const meta = el('div', 'meta');
   meta.append(el('strong', '', NAMES[it.provider]), `${it.model ? ' · ' + it.model : ''}${it.agent ? ' · agent' : ' · chat, sans action'} · ${TIER[it.tier]} (${it.reasons.join(', ')})`);
@@ -61,7 +94,7 @@ function head(box, it) {
 function add(it) {
   log.querySelector('.empty')?.remove();
   if (it.role === 'user') { const u = el('div', 'user', it.text); const joined = it.files || (it.file ? [it.file] : []); if (joined.length) u.append(el('small', '', 'Joint : ' + joined.map((f) => f.name).join(', '))); log.append(u); return; }
-  const b = el('div', 'bot'); head(b, it); b.append(markdown(it.text));
+  const b = el('div', 'bot'); head(b, it); if (it.subs?.length) b.append(subPanel(it.subs)); b.append(markdown(it.text));
   if (it.changed?.length) b.append(el('div', 'changed', 'Fichiers modifiés : ' + it.changed.join(', ')));
   if (it.actions?.length) b.append(el('div', 'tool', it.actions.join('\n')));
   if (it.acted) b.dataset.acted = '1';
@@ -139,10 +172,12 @@ function start(intro, first) {
   if (intro) head(box, intro);
   box.append(body, actions); log.append(box);
   live = { box, body, actions, lines: new Map(), text: '' };
+  drawSubs();
 }
 const ICONS = { edit: '✎', execute: '$', delete: '✕', move: '→', read: '○', search: '○', fetch: '↗' };
 function tool(t) {
   let line = live.lines.get(t.id);
+  if (t.hidden) { line?.remove(); return; }
   if (!line) { line = el('div', 'tool'); live.lines.set(t.id, line); live.actions.append(line); }
   line.textContent = `${ICONS[t.kind] || '•'} ${t.title || ''}${t.status === 'failed' ? ' (refusé ou échoué)' : ''}`;
 }
@@ -150,7 +185,7 @@ const ASK = { execute: 'lancer une commande', edit: 'modifier un fichier', delet
 function permission(m) {
   if (!live) start();
   const card = el('div', 'ask');
-  card.append(el('strong', '', `${NAMES[m.provider] || 'L’agent'} demande à ${ASK[m.kind] || 'utiliser un outil'}`));
+  card.append(el('strong', '', `${m.sub ? 'Sous-agent ' : ''}${NAMES[m.provider] || 'L’agent'} demande à ${ASK[m.kind] || 'utiliser un outil'}`));
   if (m.command) card.append(el('pre', '', m.command));
   else {
     if (m.title) card.append(el('div', '', m.title));
@@ -208,6 +243,7 @@ $('form').onsubmit = (e) => {
 input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) $('form').requestSubmit(); } };
 $('attach').onclick = () => vs.postMessage({ type: 'attach' });
 $('pick').onclick = () => vs.postMessage({ type: 'pick' });
+$('order').onclick = () => vs.postMessage({ type: 'compose' });
 for (const key of ['effort', 'level']) $(key).onchange = () => vs.postMessage({ type: 'set', key, value: $(key).value });
 
 // Glisser-déposer. VSCodium ne laisse le dépôt arriver jusqu'ici que si Maj est tenue.
@@ -243,20 +279,21 @@ function draw() { pending = 0; if (!live) return; const n = near(); live.body.re
 
 addEventListener('message', ({ data: m }) => {
   if (m.type === 'load') {
-    log.textContent = ''; live = null; m.items.forEach(add);
+    log.textContent = ''; live = null; subs.clear(); m.items.forEach(add);
     const last = [...m.items].reverse().find((i) => i.role === 'assistant');
     contextMeter(last?.context, last?.dropped);
     if (!m.items.length) { log.append(el('p', 'empty')); intro(); }
     if (m.busy !== undefined) setBusy(m.busy); retryButton(); bottom();
-  } else if (m.type === 'busy') setBusy(m.busy);
+  } else if (m.type === 'busy') { if (m.busy) subs.clear(); setBusy(m.busy); }
+  else if (m.type === 'sub') { if (!live) start(); const n = near(); subs.set(m.sub.id, m.sub); drawSubs(); if (n) bottom(); }
   else if (m.type === 'start') { start(m, { text: 'Réflexion…' }); bottom(); }
   else if (m.type === 'deciding') { start(undefined, { cls: 'meta', text: 'Évaluation de la difficulté…' }); bottom(); }
   else if (m.type === 'tool' && live) { const n = near(); tool(m); if (n) bottom(); }
   else if (m.type === 'permission') permission(m);
   else if (m.type === 'agent-note' && live) live.actions.append(el('div', 'note', m.text));
   else if (m.type === 'text' && live) { live.text += m.text; pending = pending || requestAnimationFrame(draw); }
-  else if (m.type === 'done') { live?.box.remove(); live = null; const n = near(); add(m.item); contextMeter(m.item.context, m.item.dropped); retryButton(); if (n) bottom(); }
-  else if (m.type === 'error') { live?.box.remove(); live = null; log.append(el('div', 'error', m.text)); if (m.restore && !input.value) { input.value = m.restore.text; grow(); } bottom(); }
+  else if (m.type === 'done') { live?.box.remove(); live = null; subs.clear(); const n = near(); add(m.item); contextMeter(m.item.context, m.item.dropped); retryButton(); if (n) bottom(); }
+  else if (m.type === 'error') { live?.box.remove(); live = null; subs.clear(); log.append(el('div', 'error', m.text)); if (m.restore && !input.value) { input.value = m.restore.text; grow(); } bottom(); }
   else if (m.type === 'pending') chips(m.files);
   else if (m.type === 'context') contextMeter(m.context);
   else if (m.type === 'quota') {

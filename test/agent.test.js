@@ -195,3 +195,35 @@ test('libre indisponible : retour au mode qui demande, et c’est dit', async ()
     assert.ok(!r.error);
   } finally { delete process.env.FAUX_SANS_AUTO; }
 });
+
+test('déléguer ne demande rien, ne compte pas comme une modification, et suspend le délai', async () => {
+  const delegation = { name: 'aiguilleur_abc123', mcpServers: [{ name: 'aiguilleur_abc123', command: 'x', args: [], env: [] }] };
+  const lines = [];
+  let held;
+  const r = await run('confie longtemps', { delegation, timeoutMs: 500, onTool: (t) => lines.push(t),
+    // Ce que fait l'extension pendant qu'un sous-agent travaille.
+    hold: (h) => { held = h; setTimeout(h.pause, 100); setTimeout(h.resume, 900); } });
+  assert.equal(r.error, undefined);
+  assert.ok(held);
+  assert.deepEqual(r.asked, []);
+  assert.equal(r.outcome.optionId, 'allow_once');
+  assert.equal(r.result.acted, false);
+  assert.ok(lines.length && lines.every((t) => t.hidden));
+  assert.deepEqual(r.received.find((x) => x.method === 'session/new').params.mcpServers, delegation.mcpServers);
+});
+
+test('un sous-agent interne a sa carte : mission, action en cours, réponse ; rien en double dans les actions', async () => {
+  const cards = [], lines = [];
+  await run('interne', { onSubagent: (s) => cards.push(s), onTool: (t) => lines.push(t) });
+  assert.ok(cards.some((s) => s.state === 'running' && s.action === 'Read src/agenda.js'));
+  const last = cards.at(-1);
+  assert.deepEqual([last.objectif, last.mission, last.role, last.state, last.result, last.action], ['Lire agenda', 'Lis src/agenda.js', 'Explore', 'done', '45 secondes', undefined]);
+  assert.ok(lines.every((t) => t.hidden));
+});
+
+test('sous-agent en arrière-plan : jamais dit terminé, ses actions sont suivies, sans message technique', async () => {
+  const cards = [];
+  await run('arrière-plan', { onSubagent: (s) => cards.push(s) });
+  assert.ok(!cards.some((s) => s.state === 'done' || s.result));
+  assert.deepEqual([cards.at(-1).state, cards.at(-1).action, cards.at(-1).background], ['running', 'Read a.js', true]);
+});

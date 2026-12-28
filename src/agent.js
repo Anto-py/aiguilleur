@@ -6,9 +6,10 @@ const { pathToFileURL } = require('url');
 const os = require('os');
 const path = require('path');
 const { connect } = require('./acp');
-const { autoAllow, hasGit } = require('./policy');
+const { autoAllow, delegationCall, hasGit } = require('./policy');
 const { limitFamily } = require('./quota');
 const P = require('./providers');
+const { instruction } = require('./delegation');
 const { startProxy } = require('./proxy');
 
 const ADAPTER = path.join(__dirname, '..', 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist', 'index.js');
@@ -43,14 +44,16 @@ function restrictions(root, configDir = process.env.CLAUDE_CONFIG_DIR || path.jo
 
 // Fichiers, skills, hooks et MCP comme dans Claude Code. Seules les autorisations restent au plugin.
 // En mode libre, le filtre « auto » de Claude Code est permis ; « bypass » ne l'est jamais.
-function sessionOptions(root, level) {
+// Avec bac à sable (Ollama en libre, dont le filtre serait le modèle Ollama lui-même), « auto » reste coupé.
+function sessionOptions(root, level, sandboxed = false) {
   return {
     settingSources: ['user', 'project', 'local'],
     strictMcpConfig: false,
     allowDangerouslySkipPermissions: false,
+    ...(sandboxed ? { sandbox: { enabled: true, autoAllowBashIfSandboxed: true } } : {}),
     managedSettings: {
       allowManagedPermissionRulesOnly: true,
-      permissions: { ...restrictions(root), disableBypassPermissionsMode: 'disable', ...(level === 'libre' ? {} : { disableAutoMode: 'disable' }) },
+      permissions: { ...restrictions(root), disableBypassPermissionsMode: 'disable', ...(level === 'libre' && !sandboxed ? {} : { disableAutoMode: 'disable' }) },
     },
   };
 }
@@ -109,16 +112,58 @@ async function choose({ call, sessionId, config }, { model, effort, onNote }) {
 
 const WRITES = ['edit', 'delete', 'move', 'execute'];
 
+// Les sous-agents internes de chaque programme, reconnus dans leurs appels d'outils (formes relevées
+// en réel). Claude et Ollama disent ce qu'ils font, Antigravity seulement qu'ils sont lancés.
+function nativeSubagent(call) {
+  const raw = call.rawInput || {};
+  const tool = call._meta?.claudeCode?.toolName;
+  if (tool === 'Agent' || tool === 'Task') {
+    const over = call.status === 'completed' || call.status === 'failed';
+    const text = (call.content || []).map((c) => c.content?.text).filter(Boolean).join('\n');
+    // Lancé en arrière-plan, demandé ou non : l'appel se termine aussitôt, sans que le travail soit fini.
+    const background = !!raw.run_in_background || text.startsWith('Async agent launched');
+    return { background, id: call.toolCallId, objectif: raw.description || 'Sous-agent', mission: raw.prompt, role: raw.subagent_type,
+      state: call.status === 'failed' ? 'failed' : !over ? 'running' : background ? 'launched' : 'done',
+      result: over && !background ? text.slice(0, 4000) : undefined };
+  }
+  if (/^Run (invoke|start)_subagent$/.test(call.title || '')) {
+    return { id: call.toolCallId, objectif: raw.Role || 'Sous-agent', mission: raw.Prompt, role: raw.TypeName, state: call.status === 'failed' ? 'failed' : 'launched' };
+  }
+  const codex = call.kind === 'other' && /^(Start|Complete) subagent (.+)$/.exec(call.title || '');
+  return codex ? { id: `codex:${codex[2]}`, objectif: codex[2].replace(/_/g, ' '), state: codex[1] === 'Complete' ? 'done' : 'running' } : undefined;
+}
+
 // Une session ACP, une question. spec : start() lance le programme, meta accompagne la session,
 // configure() règle modèle et mode et renvoie { model, modes } (les modes tolérés ensuite).
-async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText, onTool = () => {}, onPermission, onQuota = () => {}, onContext = () => {} }) {
+async function runAgent(spec, { messages, root, level, delegation, hold, signal, timeoutMs, onText, onTool = () => {}, onPermission, onQuota = () => {}, onContext = () => {}, onSubagent }) {
   if (signal?.aborted) throw new P.ProviderError('cancel', 'Arrêté');
   const child = spec.start();
   let text = '', gap = false, sessionId, acted = false, refused = false, pending = 0, timer, context, modes;
-  const calls = new Map(), changed = new Set();
+  const calls = new Map(), changed = new Set(), natives = new Map();
+  // Met à jour les cartes et dit si l'appel y figure, pour ne pas le répéter dans la liste des actions.
+  const track = (call) => {
+    if (!onSubagent) return false;
+    const parent = natives.get(call._meta?.claudeCode?.parentToolUseId);
+    if (parent) {
+      parent.action = call.rawInput?.command || call.title;
+      if (parent.background) parent.state = 'running';
+      onSubagent({ ...parent });
+      return true;
+    }
+    const found = nativeSubagent(call);
+    if (!found) return false;
+    const card = { ...natives.get(found.id), ...found };
+    if (card.state !== 'running') card.action = undefined;
+    natives.set(found.id, card);
+    onSubagent({ ...card });
+    return true;
+  };
   const granted = new Set(), denied = new Set(), unanswered = new Set();
   // Ce que l'agent a tenté, pour le transmettre à l'IA qui reprendrait après une interruption.
-  const journal = () => [...calls].filter(([id, c]) => WRITES.includes(c.kind) || granted.has(id) || denied.has(id) || unanswered.has(id))
+  const delegating = (c) => delegationCall(c, delegation?.name);
+  // Les appels à « deleguer » ont leur carte : ni ligne d'action, ni trace de modification ici.
+  const carded = (c) => !!delegation && !c.rawInput?.command && JSON.stringify([c.title, c.rawInput]).includes(delegation.name);
+  const journal = () => [...calls].filter(([id, c]) => !carded(c) && (WRITES.includes(c.kind) || granted.has(id) || denied.has(id) || unanswered.has(id)))
     .slice(-40).map(([id, c]) => {
       const what = c.rawInput?.command || c.title || c.kind || 'action';
       const fate = unanswered.has(id) ? 'pas exécuté, arrêt avant la réponse à la demande' : denied.has(id) ? 'refusé' : c.status === 'completed' ? 'fait' : c.status === 'failed' ? 'échoué' : 'résultat inconnu';
@@ -134,7 +179,7 @@ async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText
   const record = (update) => {
     const call = normalize({ ...calls.get(update.toolCallId), ...Object.fromEntries(Object.entries(update).filter(([, v]) => v !== undefined && v !== null)) });
     calls.set(update.toolCallId, call);
-    if (call.status !== 'completed') return;
+    if (call.status !== 'completed' || delegating(call)) return;
     if (WRITES.includes(call.kind)) acted = true;
     if (['edit', 'delete', 'move'].includes(call.kind)) {
       for (const l of [...(call.locations || []), ...(call.content || []).filter((c) => c.type === 'diff')]) {
@@ -155,7 +200,7 @@ async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText
         gap = true;
         record(u);
         const call = calls.get(u.toolCallId);
-        onTool({ id: u.toolCallId, kind: call.kind, title: call.rawInput?.command || call.title, status: call.status });
+        onTool({ id: u.toolCallId, kind: call.kind, title: call.rawInput?.command || call.title, status: call.status, ...(track(call) || carded(call) ? { hidden: true } : {}) });
       } else if (u.sessionUpdate === 'current_mode_update' && modes && !modes.includes(u.currentModeId)) {
         stop(new P.ProviderError('error', `L’agent a changé de mode (${u.currentModeId}) : arrêt par prudence.`));
       }
@@ -164,6 +209,8 @@ async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText
       const call = normalize({ ...calls.get(request.toolCallId), ...request });
       // Une demande peut arriver avant que l'appel ait été annoncé.
       calls.set(call.toolCallId, { ...call, status: calls.get(call.toolCallId)?.status });
+      // Déléguer ne demande rien ; ce que fera le sous-agent reste soumis à accord.
+      if (delegating(call)) return true;
       if (autoAllow(call, { level, root })) { acted = true; granted.add(call.toolCallId); return true; }
       pending++; clearTimeout(timer);
       unanswered.add(call.toolCallId);
@@ -179,10 +226,13 @@ async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText
   const abort = () => { if (sessionId) agent.notify('session/cancel', { sessionId }); stop(new P.ProviderError('cancel', 'Arrêté')); };
   signal?.addEventListener('abort', abort, { once: true });
 
+  // Le délai ne court pas non plus pendant qu'un sous-agent travaille.
+  hold?.({ pause: () => { pending++; clearTimeout(timer); }, resume: () => { pending--; arm(); } });
+
   try {
     arm();
     await agent.call('initialize', { protocolVersion: 1, clientCapabilities: {} });
-    const session = await agent.call('session/new', { cwd: root, mcpServers: [], ...(spec.meta ? { _meta: spec.meta } : {}) });
+    const session = await agent.call('session/new', { cwd: root, mcpServers: delegation?.mcpServers || [], ...(spec.meta ? { _meta: spec.meta } : {}) });
     sessionId = session.sessionId;
     const set = await spec.configure({ call: agent.call, sessionId, config: session.configOptions });
     modes = set.modes;
@@ -190,11 +240,13 @@ async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText
     if (answer.stopReason === 'cancelled' && signal?.aborted) throw new P.ProviderError('cancel', 'Arrêté');
     if (answer.stopReason === 'refusal') throw new P.ProviderError('error', 'Le modèle a refusé de répondre.');
     // Codex arrête son tour dès qu'une action est refusée.
-    if (refused && answer.stopReason === 'cancelled') text = `${text ? `${text}\n\n` : ''}**Action refusée :** l’agent s’est arrêté là.`;
-    else if (!text) text = changed.size ? 'Fait.' : 'Aucune réponse de l’agent.';
+    const halted = refused && answer.stopReason === 'cancelled';
+    if (halted) text = `${text ? `${text}\n\n` : ''}**Action refusée :** l’agent s’est arrêté là.`;
+    const empty = !text && !changed.size;
+    if (!text) text = changed.size ? 'Fait.' : 'Aucune réponse de l’agent.';
     const u = answer.usage;
     const usage = u ? { input: (u.inputTokens || 0) + (u.cachedReadTokens || 0), output: u.outputTokens || 0 } : undefined;
-    return { text, model: set.model || 'modèle par défaut', agent: true, acted, changed: [...changed], context, usage };
+    return { text, model: set.model || 'modèle par défaut', agent: true, acted, changed: [...changed], context, usage, ...(empty ? { empty } : {}), ...(halted ? { halted } : {}) };
   } catch (e) {
     const error = toProviderError(e);
     // Après une action, pas de relais automatique : on s'arrête et on montre ce qui a changé.
@@ -214,23 +266,27 @@ function executableOf(cmd) {
 }
 
 async function askClaudeAgent(options) {
-  const { model, cmd, root, level, effort, media = [], extraDirs = [], onNote = () => {}, adapter, env = {} } = options;
+  const { model, cmd, root, level, effort, media = [], extraDirs = [], onNote = () => {}, adapter, env = {}, sandboxed = false } = options;
   const effective = guard(level, root, onNote);
-  const claudeOptions = { ...sessionOptions(root, level), ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}) };
+  const claudeOptions = { ...sessionOptions(root, level, sandboxed), ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}) };
   const node = command();
   const executable = adapter ? undefined : executableOf(cmd);
   const [bin, args] = adapter || [node.cmd, [ADAPTER]];
   return runAgent({
     start: () => P.launch(bin, args, root, { ...node.env, ...env, ...(executable ? { CLAUDE_CODE_EXECUTABLE: executable } : {}) }),
-    meta: { systemPrompt: { append: instructions(root) }, claudeCode: { options: claudeOptions } },
+    meta: { systemPrompt: { append: `${instructions(root)}${guidance(options.delegation)}` }, claudeCode: { options: claudeOptions } },
     async configure(session) {
       const used = await choose(session, { model, effort, onNote });
       // Après le modèle, qui peut changer les modes proposés. En « default », Claude demande aussi avant
       // de modifier et policy.js tranche ; en « auto », le filtre de Claude Code décide de ce qu'il demande.
+      // Avec bac à sable, « acceptEdits » laisse modifier dans le projet et le bac à sable filtre les commandes.
       let mode = 'default';
       if (level === 'libre') {
-        try { await session.call('session/set_mode', { sessionId: session.sessionId, modeId: 'auto' }); mode = 'auto'; }
-        catch { onNote('Mode libre indisponible avec ce modèle : l’agent demandera avant d’agir.'); }
+        const wanted = sandboxed ? 'acceptEdits' : 'auto';
+        try { await session.call('session/set_mode', { sessionId: session.sessionId, modeId: wanted }); mode = wanted; }
+        catch {
+          onNote(sandboxed ? 'Bac à sable indisponible : l’agent demandera avant d’agir.' : 'Mode libre indisponible avec ce modèle : l’agent demandera avant d’agir.');
+        }
       }
       if (mode === 'default') await session.call('session/set_mode', { sessionId: session.sessionId, modeId: mode });
       // Revenir à « default » demande davantage : ce n'est pas un danger.
@@ -241,6 +297,8 @@ async function askClaudeAgent(options) {
 }
 
 // Antigravity et Codex lisent AGENTS.md eux-mêmes ; un projet qui n'a qu'un CLAUDE.md le leur transmet ici.
+const guidance = (delegation) => (delegation ? `\n\n${instruction(delegation.name)}` : '');
+
 function preamble(root) {
   if (fs.existsSync(path.join(root, 'AGENTS.md'))) return RULES;
   try { return `${RULES}\n\nConsignes du projet (CLAUDE.md) :\n\n${fs.readFileSync(path.join(root, 'CLAUDE.md'), 'utf8').slice(0, 20000)}`; }
@@ -265,7 +323,7 @@ async function askAntigravityAgent(options) {
       await session.call('session/set_mode', { sessionId: session.sessionId, modeId: mode });
       return { model: used, modes: [mode, 'default'] };
     },
-    prompt: (text) => [{ type: 'text', text: `${preamble(root)}\n\n${text}` }],
+    prompt: (text) => [{ type: 'text', text: `${preamble(root)}${guidance(options.delegation)}\n\n${text}` }],
   }, { ...options, level: effective });
 }
 
@@ -285,10 +343,12 @@ function prepareCodexHome(home, root, source = path.join(os.homedir(), '.codex',
   fs.writeFileSync(path.join(home, 'config.toml'), [...dirs].map((d) => `[projects.${JSON.stringify(d)}]\ntrust_level = "untrusted"\n`).join('\n'));
 }
 
-function codexProcess({ cmd, root, home, sandboxed, adapter, authSource }) {
+function codexProcess({ cmd, root, home, sandboxed, adapter, authSource, delegation }) {
   prepareCodexHome(home, root, authSource);
   const node = command();
   const env = { ...node.env, CODEX_HOME: home, CODEX_ACP_EXTERNAL_SANDBOX: sandboxed ? 'false' : 'true' };
+  // Ses propres sous-agents, invisibles ici, sont coupés quand il a l'outil « deleguer ».
+  if (delegation) env.CODEX_CONFIG = JSON.stringify({ features: { multi_agent: false, multi_agent_v2: false }, mcp_servers: { [delegation.name]: { tool_timeout_sec: 3600 } } });
   if (adapter) return () => P.launch(adapter[0], adapter[1], root, env);
   const executable = executableOf(cmd);
   return () => P.launch(node.cmd, [CODEX_ADAPTER], root, { ...env, CODEX_PATH: executable });
@@ -310,10 +370,11 @@ async function askCodexAgent(options) {
       await session.call('session/set_mode', { sessionId: session.sessionId, modeId: mode });
       return { model: used, modes: [mode] };
     },
-    prompt: (text) => [{ type: 'text', text: `${system || preamble(root)}\n\n${text}` }],
+    prompt: (text) => [{ type: 'text', text: `${system || preamble(root)}${guidance(options.delegation)}\n\n${text}` }],
   }, { ...options, level: effective });
 }
 
+// Les niveaux de réflexion d'un modèle ne sont annoncés qu'une fois celui-ci choisi. Aucune question n'est envoyée.
 async function listCodexModels(options) {
   const child = codexProcess({ ...options, sandboxed: false })();
   const agent = connect(child, { onUpdate() {}, onPermission: async () => false });
@@ -321,7 +382,17 @@ async function listCodexModels(options) {
   try {
     await agent.call('initialize', { protocolVersion: 1, clientCapabilities: {} });
     const session = await agent.call('session/new', { cwd: options.root, mcpServers: [] });
-    return (modelOption(session.configOptions)?.options || []).map((o) => o.value);
+    const option = modelOption(session.configOptions);
+    const models = [];
+    for (const { value } of option?.options || []) {
+      let efforts;
+      try {
+        const changed = await agent.call('session/set_config_option', { sessionId: session.sessionId, configId: option.id, value });
+        if (changed.configOptions) efforts = effortOption(changed.configOptions)?.options.map((o) => o.value) || [];
+      } catch { /* niveaux inconnus : tous seront proposés */ }
+      models.push({ id: value, efforts, current: value === option.currentValue });
+    }
+    return models;
   } finally { clearTimeout(timer); P.kill(child); }
 }
 
@@ -342,16 +413,17 @@ async function codexUsage({ cmd, root, home, authSource, command: fake }) {
 // Ollama Cloud passe par le programme de Claude Code, avec des réglages à part (ni skills ni MCP personnels).
 async function askOllamaAgent({ model, key, configDir, target, onNote = () => {}, onQuota, onContext, level, ...options }) {
   if (!key) throw new P.ProviderError('auth', 'Clé Ollama absente. Clique sur l’icône de clé en haut du chat.');
-  // Le filtre « auto » de Claude demande un modèle Claude.
-  if (level === 'libre') onNote('Pas de mode libre avec Ollama : l’agent demande avant d’agir.');
+  // En libre, pas de filtre « auto » (qui tournerait sur le modèle Ollama) : le bac à sable de Claude
+  // Code, limité au projet, garde l'agent. Les commandes réseau restent soumises à autorisation.
+  if (level === 'libre') onNote('Mode libre avec Ollama : l’agent agit dans un bac à sable limité au projet ; le réseau reste demandé.');
   const proxy = await startProxy({ key, target });
   try {
     fs.mkdirSync(configDir, { recursive: true });
     const env = { ANTHROPIC_BASE_URL: proxy.url, ANTHROPIC_AUTH_TOKEN: proxy.token, ANTHROPIC_API_KEY: '', CLAUDE_CONFIG_DIR: configDir,
       ...Object.fromEntries(['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL'].map((k) => [k, model])) };
-    const r = await askClaudeAgent({ ...options, onNote, env, model: undefined, level: level === 'libre' ? 'equilibre' : level });
+    const r = await askClaudeAgent({ ...options, onNote, env, model: undefined, level, sandboxed: level === 'libre' });
     return { ...r, model };
   } finally { proxy.close(); }
 }
 
-module.exports = { askClaudeAgent, askAntigravityAgent, askCodexAgent, askOllamaAgent, listCodexModels, codexUsage, prepareCodexHome, instructions, restrictions, sessionOptions, ADAPTER };
+module.exports = { askClaudeAgent, askAntigravityAgent, askCodexAgent, askOllamaAgent, listCodexModels, codexUsage, prepareCodexHome, command, instructions, restrictions, sessionOptions, ADAPTER };

@@ -74,9 +74,21 @@ test('Ollama : ni la clé ni les réglages personnels n’arrivent à l’agent'
   assert.equal(env.CLAUDE_CONFIG_DIR, configDir);
   assert.match(env.ANTHROPIC_BASE_URL, /^http:\/\/127\.0\.0\.1:/);
   assert.ok(!JSON.stringify(env).includes('cle-secrete'));
-  assert.deepEqual(r.modes, ['default']); // pas de mode libre
   assert.equal(r.result.model, 'petit:1');
   await assert.rejects(A.askOllamaAgent({ root: project(), messages: [] }), /Clé Ollama absente/);
+});
+
+test('Ollama : en libre, bac à sable et « acceptEdits » sans filtre « auto » ; hors libre, « default » sans bac à sable', async () => {
+  const base = { key: 'cle-secrete', model: 'petit:1', configDir: tmp(), onNote: () => {} };
+  const options = (r) => r.received.find((x) => x.method === 'session/new').params._meta.claudeCode.options;
+  const libre = await run('askOllamaAgent', 'commande', { ...base, level: 'libre' });
+  assert.deepEqual(libre.modes, ['acceptEdits']);
+  assert.deepEqual(options(libre).sandbox, { enabled: true, autoAllowBashIfSandboxed: true });
+  assert.equal(options(libre).managedSettings.permissions.disableAutoMode, 'disable');
+  const equilibre = await run('askOllamaAgent', 'commande', { ...base, level: 'equilibre' });
+  assert.deepEqual(equilibre.modes, ['default']);
+  assert.equal(options(equilibre).sandbox, undefined);
+  assert.equal(options(equilibre).managedSettings.permissions.disableAutoMode, 'disable');
 });
 
 test('relais Ollama : ajoute la clé, refuse tout autre jeton et tout autre chemin', async () => {

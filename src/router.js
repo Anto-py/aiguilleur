@@ -12,10 +12,16 @@ const ORDER = {
 };
 const USABLE = ['ollama', 'antigravity', 'codex', 'claude'];
 
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+// Claude et Codex acceptent un niveau de réflexion en fin d'entrée : « claude:opus@high », « codex@low ».
+const EFFORT_SUFFIX = /^((?:claude|codex)(?::[^@]*)?)@(low|medium|high|xhigh|max)$/;
+
 // La coupure se fait au premier « : », les noms de modèles Ollama en contiennent.
 function parseEntry(entry) {
-  const [provider, ...rest] = String(entry).trim().split(':');
-  return { provider, model: rest.join(':') || undefined };
+  const text = String(entry).trim();
+  const [, base = text, effort] = EFFORT_SUFFIX.exec(text) || [];
+  const [provider, ...rest] = base.split(':');
+  return { provider, model: rest.join(':') || undefined, ...(effort ? { effort } : {}) };
 }
 // Familles qui ont leur propre limite chez Claude.
 const family = (model) => /opus|sonnet/i.exec(model || '')?.[0].toLowerCase();
@@ -82,6 +88,13 @@ function candidates(tier, { order, enabled = {} } = {}) {
 
 // status : { [service]: { blocked, remaining, models: { [famille]: { blocked, remaining } } } }
 // prefs : { order: { [niveau]: [entrée] }, enabled: { [service]: bool } }
+// Répartition : les IA dont le quota est lu échangent leurs places, la mieux pourvue devant. Une IA au
+// quota inconnu ou seulement estimé garde la place que les réglages lui donnent.
+function balance(steps, left) {
+  const measured = steps.filter((s) => left(s) !== undefined).sort((a, b) => left(b) - left(a));
+  let next = 0;
+  return steps.map((s) => (left(s) === undefined ? s : measured[next++]));
+}
 function plan(tier, status = {}, reserve = 0.1, prefs) {
   const size = tier === 'simple' ? 'small' : 'large';
   const all = candidates(tier, prefs).map((c) => ({ ...c, size: c.provider === 'ollama' ? size : undefined }));
@@ -90,14 +103,22 @@ function plan(tier, status = {}, reserve = 0.1, prefs) {
   const blocked = (r) => !!(st(r).blocked || own(r).blocked);
   const low = (r) => [st(r).remaining, own(r).remaining].some((x) => x !== undefined && x < reserve);
   const open = all.filter((r) => !blocked(r));
-  const steps = [...open.filter((r) => !low(r)), ...open.filter(low)];
+  const left = (r) => {
+    if (st(r).estimated) return undefined;
+    const known = [st(r).remaining, own(r).remaining].filter((x) => x !== undefined);
+    return known.length ? Math.min(...known) : undefined;
+  };
+  const able = open.filter((r) => !low(r));
+  const steps = [...(tier === 'difficile' ? able : balance(able, left)), ...open.filter(low)];
   const notes = [];
   if (steps[0] !== all[0]) {
-    notes.push(blocked(all[0]) ? `${label(all[0])} : limite atteinte` : `${label(all[0])} : quota presque épuisé`);
+    notes.push(blocked(all[0]) ? `${label(all[0])} : limite atteinte`
+      : low(all[0]) ? `${label(all[0])} : quota presque épuisé`
+      : `${label(steps[0])} passe devant : il lui reste plus de quota`);
   }
   return { steps, notes };
 }
 
 function stronger(tier) { return TIERS[Math.min(TIERS.indexOf(tier) + 1, 2)]; }
 
-module.exports = { classify, plan, candidates, stronger, parseEntry, family, excluded, ORDER, USABLE, TIERS };
+module.exports = { classify, plan, candidates, stronger, parseEntry, family, excluded, ORDER, USABLE, TIERS, EFFORTS };

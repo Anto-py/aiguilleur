@@ -2,7 +2,7 @@
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
   "description": "Agent qui répartit les demandes entre Claude Code, Antigravity, Codex et Ollama Cloud selon la difficulté et les quotas.",
-  "version": "0.6.5",
+  "version": "0.7.2",
   "publisher": "local",
   "author": "Antonin Bareau (https://antoninbareau.eu)",
   "repository": {
@@ -148,8 +148,8 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(ollama|antigravity|codex|claude)(:.+)?$",
-            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex."
+            "pattern": "^((ollama|antigravity)(:.+)?|(codex|claude)(:[^@]+)?(@(low|medium|high|xhigh|max))?)$",
+            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex. Claude et Codex acceptent « @low », « @medium », « @high », « @xhigh » ou « @max »."
           },
           "uniqueItems": true,
           "default": [
@@ -160,14 +160,14 @@
           ],
           "scope": "machine",
           "order": 4,
-          "description": "Tâche simple : entrées « ia » ou « ia:modèle », essayées de haut en bas. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
+          "description": "Tâche simple : entrées « ia » ou « ia:modèle ». Parmi les IA dont le quota est lu, celle à qui il reste le plus passe d’abord ; les autres gardent leur place. Essayées ensuite de haut en bas, avec « @niveau » de réflexion possible pour Claude et Codex. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
         },
         "aiguilleur.order.moyenne": {
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(ollama|antigravity|codex|claude)(:.+)?$",
-            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex."
+            "pattern": "^((ollama|antigravity)(:.+)?|(codex|claude)(:[^@]+)?(@(low|medium|high|xhigh|max))?)$",
+            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex. Claude et Codex acceptent « @low », « @medium », « @high », « @xhigh » ou « @max »."
           },
           "uniqueItems": true,
           "default": [
@@ -178,14 +178,14 @@
           ],
           "scope": "machine",
           "order": 5,
-          "description": "Tâche moyenne : entrées « ia » ou « ia:modèle », essayées de haut en bas. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
+          "description": "Tâche moyenne : entrées « ia » ou « ia:modèle ». Parmi les IA dont le quota est lu, celle à qui il reste le plus passe d’abord ; les autres gardent leur place. Essayées ensuite de haut en bas, avec « @niveau » de réflexion possible pour Claude et Codex. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
         },
         "aiguilleur.order.difficile": {
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(ollama|antigravity|codex|claude)(:.+)?$",
-            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex."
+            "pattern": "^((ollama|antigravity)(:.+)?|(codex|claude)(:[^@]+)?(@(low|medium|high|xhigh|max))?)$",
+            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex. Claude et Codex acceptent « @low », « @medium », « @high », « @xhigh » ou « @max »."
           },
           "uniqueItems": true,
           "default": [
@@ -196,7 +196,14 @@
           ],
           "scope": "machine",
           "order": 6,
-          "description": "Tâche difficile : entrées « ia » ou « ia:modèle », essayées de haut en bas. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
+          "description": "Tâche difficile : entrées « ia » ou « ia:modèle », essayées de haut en bas, avec « @niveau » de réflexion possible pour Claude et Codex. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
+        },
+        "aiguilleur.delegation.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "order": 11,
+          "description": "Laisser l’agent confier des missions à des sous-agents, choisis selon la difficulté et les quotas. L’outil est donné pour les demandes difficiles, ou quand ta demande parle de sous-agents ou de déléguer. La mission est envoyée au fournisseur du sous-agent."
         },
         "aiguilleur.claude.path": {
           "type": "string",
@@ -391,7 +398,7 @@
           "default": "auto",
           "scope": "machine",
           "order": 19,
-          "description": "Niveau de réflexion demandé aux modèles. Modifiable aussi en bas du panneau. Un modèle qui ne propose pas ce niveau prend le plus proche, ou son réglage par défaut."
+          "description": "Niveau de réflexion demandé aux modèles. « auto » suit le niveau écrit dans l’ordre des modèles ; un autre choix l’emporte. Modifiable aussi en bas du panneau. Un modèle qui ne propose pas ce niveau prend le plus proche, ou son réglage par défaut."
         },
         "aiguilleur.codex.path": {
           "type": "string",

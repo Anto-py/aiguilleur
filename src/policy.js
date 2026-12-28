@@ -39,6 +39,18 @@ function editedPaths(call) {
   ].filter((p) => typeof p === 'string' && p))];
 }
 
+// Les outils « deleguer » et « attendre » d'Aiguilleur, sous les trois formes observées. « server » est le nom tiré au hasard
+// pour cette question. Une commande du terminal n'y correspond jamais.
+const DELEGATION = ['deleguer', 'attendre'];
+function delegationCall(call, server) {
+  if (!server || !call) return false;
+  const raw = call.rawInput || {};
+  if (raw.command || raw.CommandLine) return false;
+  if (raw.server === server && DELEGATION.includes(raw.tool)) return true;
+  if (raw.ServerName === server && DELEGATION.includes(raw.ToolName)) return true;
+  return call.kind === 'other' && DELEGATION.some((tool) => call.title === `${server}: ${tool}`);
+}
+
 // level : « equilibre » ou « prudent ».
 function autoAllow(call, { level, root }) {
   if (level !== 'equilibre' || call?.kind !== 'edit') return false;
@@ -53,4 +65,4 @@ function hasGit(root) {
   }
 }
 
-module.exports = { autoAllow, insideProject, editedPaths, hasGit, PROTECTED };
+module.exports = { autoAllow, delegationCall, insideProject, editedPaths, hasGit, PROTECTED };
