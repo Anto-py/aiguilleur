@@ -51,7 +51,7 @@ Pour Ollama : clique sur l'icône de clé en haut du chat, puis lance « Aiguill
 | Moyenne | Antigravity (Neon, effort moyen), Codex, Ollama (gros modèle), Claude Sonnet |
 | Difficile | Claude Opus, Codex, Antigravity (Neon, effort élevé), Claude Sonnet |
 
-Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`. Pour Claude Code et Codex, un niveau de réflexion peut suivre (`claude:opus@high`, `codex@low`) : il se choisit sur la carte du modèle. Chez Antigravity, le niveau fait partie du nom du modèle (`antigravity:gemini-4-neon-high`) : il se choisit aussi sur la carte, parmi les variantes que le service annonce, et le sélecteur ne montre qu'un seul `gemini-4-neon`. La commande « Aiguilleur : Composer l'ordre des modèles » les compose à partir des modèles disponibles. Un interrupteur par IA (`aiguilleur.*.enabled`) ; désactiver Ollama coupe aussi le modèle de décision. Les modèles Claude d'Antigravity sont écartés.
+Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`. Pour Claude Code et Codex, un niveau de réflexion peut suivre (`claude:opus@high`, `codex@low`) : il se choisit sur la carte du modèle. Chez Antigravity, le niveau fait partie du nom du modèle (`antigravity:gemini-4-neon-high`) : il se choisit aussi sur la carte, parmi les variantes que le service annonce, et le sélecteur ne montre qu'un seul `gemini-4-neon`. La commande « Aiguilleur : Composer l'ordre des modèles » les compose à partir des modèles disponibles, avec trois préréglages : Économe, Équilibré et Qualité maximale. Le sélecteur **Coût** en bas du panneau applique ces mêmes préréglages sans ouvrir l'éditeur. Un interrupteur par IA (`aiguilleur.*.enabled`) ; désactiver Ollama coupe aussi le modèle de décision. Les modèles Claude d'Antigravity sont écartés.
 
 | Niveau | Demandes |
 |---|---|
@@ -111,6 +111,7 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 
 | Élément | Ce qu'il fait |
 |---|---|
+| Coût | Préréglage Éco, Équilibré ou Max : réécrit aussitôt l'ordre des modèles des trois niveaux, comme les boutons de « Composer l'ordre des modèles », et vaut pour la prochaine question. Quand l'ordre a été modifié à la main, aucun choix n'est affiché. Il efface les niveaux de réflexion posés sur les cartes, sauf ceux du préréglage. |
 | Réflexion | Niveau demandé au modèle, qui l'emporte sur l'ordre des modèles. « Auto » suit le niveau écrit dans l'ordre, sinon le réglage de chaque service. Sinon, le niveau le plus proche que le modèle propose. |
 | Permissions | Équilibré, prudent ou libre (voir « Agent »). |
 | Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter ; Entrée met alors le message en attente). |

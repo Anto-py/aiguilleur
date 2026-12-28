@@ -289,6 +289,7 @@ $('attach').onclick = () => vs.postMessage({ type: 'attach' });
 $('pick').onclick = () => vs.postMessage({ type: 'pick' });
 $('order').onclick = () => vs.postMessage({ type: 'compose' });
 for (const key of ['effort', 'level']) $(key).onchange = () => vs.postMessage({ type: 'set', key, value: $(key).value });
+$('cost').onchange = () => vs.postMessage({ type: 'preset', id: $('cost').value });
 
 // Glisser-déposer. VSCodium ne laisse le dépôt arriver jusqu'ici que si Maj est tenue.
 const carries = (dt) => [...dt.types].some((t) => /^(files|text\/uri-list|resourceurls|application\/vnd\.code\.uri-list)$/i.test(t));
@@ -350,7 +351,7 @@ addEventListener('message', ({ data: m }) => {
   else if (m.type === 'context') contextMeter(m.context);
   else if (m.type === 'quota') {
     choices(m.services); quota(m.status, m.services); agentLine(m.agent);
-    $('effort').value = m.settings.effort; $('level').value = m.settings.level;
+    $('effort').value = m.settings.effort; $('level').value = m.settings.level; $('cost').value = m.settings.cost;
     $('level').disabled = m.agent.state !== 'active';
   }
 });

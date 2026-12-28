@@ -2,7 +2,7 @@
 // Tests de l'éditeur visuel d'ordre des modèles, des préréglages et du cache.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { ComposeEditor, available, presetOrder, sanitizeOrder, CACHE_TTL_MS } = require('../src/compose');
+const { ComposeEditor, available, presetOrder, currentPreset, sanitizeOrder, CACHE_TTL_MS } = require('../src/compose');
 
 test('préréglages : filtrent les services désactivés et respectent les trois profils', () => {
   const eco = presetOrder('econome', { ollama: true, antigravity: true, codex: true, claude: true });
@@ -17,6 +17,16 @@ test('préréglages : filtrent les services désactivés et respectent les trois
   const max = presetOrder('qualite', { ollama: true, antigravity: true, codex: true, claude: true });
   assert.equal(max.difficile[0], 'claude:opus');
   assert.equal(max.simple[0], 'antigravity:gemini-4-neon-medium');
+});
+
+test('currentPreset : reconnaît l’ordre par défaut et les préréglages, même avec un service désactivé', () => {
+  const all = { ollama: true, antigravity: true, codex: true, claude: true };
+  assert.equal(currentPreset({}, all), 'equilibre');
+  assert.equal(currentPreset({ simple: presetOrder('econome', all).simple, moyenne: presetOrder('econome', all).moyenne, difficile: presetOrder('econome', all).difficile }, all), 'econome');
+  assert.equal(currentPreset({ difficile: presetOrder('qualite', all).difficile }, all), '');
+  const noOllama = { ...all, ollama: false };
+  assert.equal(currentPreset({}, noOllama), 'equilibre');
+  assert.equal(currentPreset({ simple: ['codex'] }, all), '');
 });
 
 test('sanitizeOrder : retire doublons, services inconnus et modèles Claude sur Antigravity', () => {

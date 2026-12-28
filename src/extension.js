@@ -11,7 +11,7 @@ const { editedPaths, insideProject } = require('./policy');
 const { Quota } = require('./quota');
 const { answer, NAMES } = require('./engine');
 const { USABLE, TIERS, excluded, isReply } = require('./router');
-const { ComposeEditor } = require('./compose');
+const { ComposeEditor, presetOrder, currentPreset } = require('./compose');
 const { History, pickConversation, newId } = require('./history');
 
 const KEY = 'aiguilleur.ollamaKey';
@@ -132,6 +132,15 @@ class Chat {
     await vscode.workspace.getConfiguration('aiguilleur').update(allowed[0], value, vscode.ConfigurationTarget.Global);
     this.sendQuota();
   }
+  // Le sélecteur de coût du panneau applique les mêmes préréglages que l'éditeur d'ordre, sans brouillon.
+  async applyPreset(id) {
+    const c = cfg();
+    const order = presetOrder(id, c.enabled);
+    if (!order) return this.sendQuota();
+    const conf = vscode.workspace.getConfiguration('aiguilleur');
+    for (const tier of TIERS) await conf.update(`order.${tier}`, order[tier], vscode.ConfigurationTarget.Global);
+    this.sendQuota();
+  }
   askUser(call, root, provider, sub) {
     const id = ++this.askId, payload = { type: 'permission', id, provider, sub, ...describe(call, root) };
     return new Promise((resolve) => { this.asks.set(id, { resolve, payload }); this.post(payload); });
@@ -156,6 +165,7 @@ class Chat {
 <form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser un fichier)" aria-label="Question"></textarea>
 <div class="bar"><select id="who" aria-label="Service" title="IA qui répond"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
 <button type="button" id="order" class="ghost icon" title="Composer l’ordre des modèles" aria-label="Composer l’ordre des modèles"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h7M2.5 12h4.5"/><path d="M12.5 7.5v5M10.7 10.7 12.5 12.5l1.8-1.8"/></svg></button>
+<select id="cost" aria-label="Coût" title="Préréglage de coût : réécrit l’ordre des modèles des trois niveaux, comme les boutons de « Composer l’ordre des modèles ». Il efface les niveaux de réflexion posés sur les cartes, sauf ceux du préréglage."><option value="" hidden></option><option value="econome">Éco</option><option value="equilibre">Équilibré</option><option value="qualite">Max</option></select>
 <select id="effort" aria-label="Réflexion" title="Niveau de réflexion, à partir de la prochaine question. « Auto » suit l’ordre des modèles."><option value="auto">Réfl. auto</option><option value="low">Réfl. légère</option><option value="medium">Réfl. moyenne</option><option value="high">Réfl. forte</option><option value="xhigh">Réfl. très forte</option><option value="max">Réfl. maximale</option></select>
 <select id="level" aria-label="Permissions" title="Permissions : ce que l’agent fait sans demander"><option value="equilibre">Équilibré</option><option value="prudent">Prudent</option><option value="libre">Libre (filtré)</option></select>
 <button type="button" id="pick" class="ghost icon" title="Joindre un fichier de l’ordinateur" aria-label="Joindre un fichier"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M12.5 7.5 8 12a3 3 0 0 1-4.2-4.2l5-5a2 2 0 0 1 2.8 2.8l-5 5a1 1 0 0 1-1.4-1.4L9.5 5"/></svg></button>
@@ -187,6 +197,7 @@ class Chat {
     else if (m.type === 'drop') this.addSources(m.files.map((f) => ({ name: String(f.name), data: Buffer.from(String(f.data), 'base64') })));
     else if (m.type === 'detach') this.detach(m.id);
     else if (m.type === 'set') await this.set(m.key, m.value);
+    else if (m.type === 'preset') await this.applyPreset(m.id);
     else if (m.type === 'compose') await vscode.commands.executeCommand('aiguilleur.composeOrder');
     else if (m.type === 'copy') await vscode.env.clipboard.writeText(String(m.text));
   }
@@ -481,7 +492,7 @@ class Chat {
   }
   sendQuota() {
     const c = cfg();
-    this.post({ type: 'quota', status: this.quota.status(c), services: USABLE.filter((p) => c.enabled[p]), agent: agentState(c), settings: { effort: c.effort || 'auto', level: c.level } });
+    this.post({ type: 'quota', status: this.quota.status(c), services: USABLE.filter((p) => c.enabled[p]), agent: agentState(c), settings: { effort: c.effort || 'auto', level: c.level, cost: currentPreset(c.order, c.enabled) } });
   }
   show(id, items) {
     this.id = id; this.items = items;

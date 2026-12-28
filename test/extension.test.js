@@ -240,8 +240,28 @@ test('le panneau enregistre réflexion et permissions, et rien d’autre', async
   for (const [key, value] of [['level', 'tout'], ['claude.path', 'x'], ['__proto__', 'x']]) await provider.onMessage({ type: 'set', key, value });
   assert.equal(settings['agent.level'], 'prudent');
   assert.equal(settings['claude.path'], undefined);
-  assert.deepEqual(c.posted.filter((m) => m.type === 'quota').at(-1).settings, { effort: 'xhigh', level: 'prudent' });
+  assert.deepEqual(c.posted.filter((m) => m.type === 'quota').at(-1).settings, { effort: 'xhigh', level: 'prudent', cost: 'equilibre' });
   delete settings.reasoning; delete settings['agent.level'];
+});
+
+test('le sélecteur de coût applique un préréglage aux trois ordres, et signale un ordre personnalisé', async () => {
+  const c = await chat({});
+  const { presetOrder } = require('../src/compose');
+  const all = { ollama: true, antigravity: true, codex: true, claude: true };
+  await provider.onMessage({ type: 'preset', id: 'econome' });
+  assert.deepEqual(settings['order.simple'], presetOrder('econome', all).simple);
+  assert.deepEqual(settings['order.difficile'], presetOrder('econome', all).difficile);
+  assert.equal(c.posted.filter((m) => m.type === 'quota').at(-1).settings.cost, 'econome');
+  await provider.onMessage({ type: 'preset', id: 'qualite' });
+  assert.equal(c.posted.filter((m) => m.type === 'quota').at(-1).settings.cost, 'qualite');
+  // Un préréglage inconnu ne touche à rien et renvoie l'état courant.
+  const before = settings['order.simple'];
+  await provider.onMessage({ type: 'preset', id: 'inconnu' });
+  assert.equal(settings['order.simple'], before);
+  settings['order.moyenne'] = ['claude:sonnet'];
+  await provider.onMessage({ type: 'set', key: 'effort', value: 'auto' });
+  assert.equal(c.posted.filter((m) => m.type === 'quota').at(-1).settings.cost, '');
+  for (const t of ['simple', 'moyenne', 'difficile']) delete settings[`order.${t}`];
 });
 
 test('une pièce déposée part avec la question ; après un échec, elle revient', async () => {

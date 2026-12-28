@@ -90,6 +90,22 @@ function presetOrder(id, enabled = {}) {
   ]));
 }
 
+const sameOrder = (a, b) => TIERS.every((t) => {
+  const la = a?.[t] || [], lb = b?.[t] || [];
+  return la.length === lb.length && la.every((v, i) => v === lb[i]);
+});
+
+// Le préréglage dont l'ordre correspond aux réglages actuels, ou '' quand l'ordre est personnalisé.
+// Les services désactivés sont écartés des deux côtés : désactiver une IA ne change pas le préréglage.
+function currentPreset(order, enabled = {}) {
+  const keep = (entry) => enabled[parseEntry(entry).provider] !== false;
+  const effective = Object.fromEntries(TIERS.map((t) => {
+    const list = Array.isArray(order?.[t]) ? order[t] : ORDER[t];
+    return [t, sanitizeList(list).filter(keep)];
+  }));
+  return Object.keys(PRESETS).find((id) => sameOrder(effective, presetOrder(id, enabled))) || '';
+}
+
 async function available({ P, c, cwd, key, codexModels }) {
   const sources = {
     ollama: () => P.listOllamaModels(key),
@@ -268,4 +284,4 @@ class ComposeEditor {
   }
 }
 
-module.exports = { ComposeEditor, available, PRESETS, presetOrder, sanitizeOrder, NAMES, CLAUDE_MODELS, CACHE_TTL_MS, groupAntigravity };
+module.exports = { ComposeEditor, available, PRESETS, presetOrder, currentPreset, sanitizeOrder, NAMES, CLAUDE_MODELS, CACHE_TTL_MS, groupAntigravity };
