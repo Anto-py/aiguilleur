@@ -146,3 +146,16 @@ test('agent interrompu après avoir agi : aucun relais automatique', async () =>
   assert.equal(r.error.provider, 'claude');
   assert.equal(r.error.tier, 'difficile');
 });
+
+// Cas relevé dans les conversations : « oui » à « Veux-tu que je commite et pousse ? », jugé simple.
+test('un « oui » jugé simple garde le niveau de la proposition', async () => {
+  const decide = async () => ({ tier: 'simple', reasons: ['jugée'] });
+  const messages = [{ role: 'user', content: 'oui' }];
+  const r = await run({ messages, text: 'oui', previousTier: 'moyenne', decide });
+  assert.equal(r.result.tier, 'moyenne');
+  assert.deepEqual(r.result.reasons, ['réponse courte : niveau précédent gardé']);
+  const no = await run({ messages, text: 'non', previousTier: 'difficile', decide });
+  assert.equal(no.result.tier, 'difficile');
+  const thanks = await run({ messages, text: 'ok merci', previousTier: 'difficile', decide });
+  assert.equal(thanks.result.tier, 'simple');
+});

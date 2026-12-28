@@ -1,5 +1,5 @@
 'use strict';
-const { classify, plan, candidates, stronger, family, USABLE } = require('./router');
+const { classify, isReply, floor, plan, candidates, stronger, family, USABLE } = require('./router');
 
 const NAMES = { claude: 'Claude Code', antigravity: 'Antigravity', ollama: 'Ollama Cloud', codex: 'Codex' };
 
@@ -18,12 +18,14 @@ function trim(messages, max = 60000) {
 // ask(step, onText) appelle le service ; emit(event) informe l'interface.
 async function answer({ messages, text, attachedChars, previousTier, forced, minTier, resume, direct, status, reserve, order, enabled, ask, decide, onLimit, emit }) {
   let { tier, reasons } = classify(text, { attachedChars, previousTier });
+  const reply = !!previousTier && isReply(text);
   // Reprise après interruption : même niveau, et une autre IA que celle qui s'est arrêtée.
   if (resume) { tier = resume.tier || tier; reasons = ['reprise après interruption']; }
   if (decide && !forced && !minTier && !resume) {
     emit({ type: 'deciding' });
     try { ({ tier, reasons } = await decide()); } catch (e) { reasons = [...reasons, `règles locales, modèle de décision indisponible : ${e.name === 'TimeoutError' ? 'trop lent' : e.message}`]; }
   }
+  if (reply && !resume) ({ tier, reasons } = floor({ tier, reasons }, previousTier));
   if (minTier) { tier = stronger(minTier); reasons = ['relance demandée']; }
   // Des sous-agents demandés : il faut une IA capable de les diriger, et au moins un modèle moyen.
   if (direct && !forced && tier === 'simple') { tier = 'moyenne'; reasons = [...reasons, 'sous-agents demandés']; }

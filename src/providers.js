@@ -251,18 +251,21 @@ async function ollamaContextSize(model, baseUrl = 'https://ollama.com') {
 }
 
 // Modèle de décision : renvoie une option et ses probabilités, sans rédiger de texte.
-async function decideTier({ text, attached, previousQuestion, previousTier, model, key, signal, timeoutMs = 5000, baseUrl = 'https://ollama.com' }) {
+async function decideTier({ text, attached, previousQuestion, previousTier, previousAnswer, model, key, signal, timeoutMs = 5000, baseUrl = 'https://ollama.com' }) {
   if (!key) throw new ProviderError('auth', 'clé Ollama absente');
   const t = String(text);
   const state = { question: t.length > 6000 ? `${t.slice(0, 4000)}\n[…]\n${t.slice(-2000)}` : t };
   if (attached) state.attached_code = `${attached.lang}, ${attached.code.length} characters (content not shown)`;
   if (previousTier) Object.assign(state, { previous_question: String(previousQuestion).slice(0, 1000), previous_difficulty: previousTier });
+  // Une éventuelle proposition se trouve à la fin de la réponse.
+  if (previousAnswer) state.previous_answer_end = String(previousAnswer).slice(-800);
+  const follow = previousAnswer ? ' `previous_answer_end` closes the last answer. Use it only if `question` depends on it (yes, no, "the second one", "and the other file?"): then judge the work it accepts, refuses or asks for there. Otherwise ignore it.' : '';
   const limit = AbortSignal.timeout(timeoutMs);
   const res = await fetch(`${baseUrl}/v1/systemone`, {
     method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, limit]) : limit,
     headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
     body: JSON.stringify({ model, state, questions: { tier: { type: 'choice',
-      instructions: 'How capable must an AI model be to handle `question` correctly? Judge the nature of the work and what a mistake would cost, not the wording or the length. Judge the request itself: a cosmetic change in a project that has a database does not touch data, while adding a saved field does, even if no database is mentioned. If it only makes sense as a follow-up, take the previous question into account.',
+      instructions: 'How capable must an AI model be to handle `question` correctly? Judge the nature of the work and what a mistake would cost, not the wording or the length. Judge the request itself: a cosmetic change in a project that has a database does not touch data, while adding a saved field does, even if no database is mentioned. If it only makes sense as a follow-up, take the previous question into account.' + follow,
       criteria: {
         simple: 'A small model is enough: a factual or definition question, translation, rewording, small talk; moving, renaming or sorting files, creating folders.',
         moyenne: 'Needs a competent model: keeping files up to date, writing or fixing code that does not touch stored data, explaining or comparing.',

@@ -10,7 +10,7 @@ const D = require('./delegation');
 const { editedPaths, insideProject } = require('./policy');
 const { Quota } = require('./quota');
 const { answer, NAMES } = require('./engine');
-const { USABLE, TIERS, excluded } = require('./router');
+const { USABLE, TIERS, excluded, isReply } = require('./router');
 const { ComposeEditor } = require('./compose');
 const { History, pickConversation, newId } = require('./history');
 
@@ -256,7 +256,8 @@ class Chat {
     this.post({ type: 'busy', busy: true });
     const user = this.items[this.items.length - 1];
     const prev = this.items.slice(0, -1).reverse().find((i) => i.role === 'assistant');
-    const prevUser = this.items.slice(0, -1).reverse().find((i) => i.role === 'user');
+    // La dernière vraie question : ni « oui », ni « Continuer ».
+    const prevUser = this.items.slice(0, -1).reverse().find((i) => i.role === 'user' && !i.handoff && !isReply(i.text));
     const stopped = user.handoff ? this.items[this.items.length - 2] : undefined;
     const messages = this.items.map((i, n) => {
       const files = F.piecesOf(i);
@@ -274,7 +275,9 @@ class Chat {
       await this.prepare();
       const status = this.quota.status(c);
       const decide = stopped ? undefined : this.decider(c, status, abort.signal,
-        { text: user.text, attached, previousQuestion: prevUser?.text, previousTier: prev?.tier });
+        { text: user.text, attached, previousQuestion: prevUser?.text, previousTier: prev?.tier,
+          // Un message court s'appuie souvent sur ce qui précède ; un long se suffit.
+          previousAnswer: user.text.length < 200 ? prev?.text : undefined });
       // Les sous-agents de cette question, et ce qu'ils ont modifié.
       const turn = (this.turn = { subs: [], changed: new Set(), acted: false });
       const asked = D.ASKED.test(user.text);

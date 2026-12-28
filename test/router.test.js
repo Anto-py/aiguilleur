@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { classify, plan, candidates, stronger } = require('../src/router');
+const { classify, isReply, floor, plan, candidates, stronger } = require('../src/router');
 
 const providers = (p) => p.steps.map((s) => s.provider);
 
@@ -123,4 +123,15 @@ test('répartition : un quota estimé ou inconnu garde sa place', () => {
   const status = { ollama: { remaining: 0.99, estimated: true }, codex: { remaining: 0.2 }, claude: { remaining: 0.8 } };
   const order = { simple: ['codex', 'antigravity', 'ollama', 'claude'] };
   assert.deepEqual(plan('simple', status, 0.1, { order }).steps.map((s) => s.provider), ['claude', 'antigravity', 'ollama', 'codex']);
+});
+
+test('une réponse courte se reconnaît, pas une demande courte', () => {
+  for (const t of ['oui', 'Non.', 'oui vas-y', 'ok, fais-le', 'D’accord', 'les deux', 'la 2', 'option b', 'non merci', 'Continue !']) assert.ok(isReply(t), t);
+  for (const t of ['ok merci', 'merci', 'wrapup', 'supprime tout', 'tout', 'oui mais sans le push', 'et pourquoi ?', 'bonjour']) assert.ok(!isReply(t), t);
+});
+
+test('une réponse courte peut monter le niveau, jamais le baisser', () => {
+  assert.equal(floor({ tier: 'simple', reasons: [] }, 'moyenne').tier, 'moyenne');
+  assert.equal(floor({ tier: 'difficile', reasons: ['jugée'] }, 'moyenne').tier, 'difficile');
+  assert.deepEqual(floor({ tier: 'simple', reasons: ['jugée'] }, 'simple'), { tier: 'simple', reasons: ['jugée'] });
 });

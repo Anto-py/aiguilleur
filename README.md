@@ -61,7 +61,7 @@ Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`.
 
 Les règles locales ne voient que des mots : sans Clef, une demande qu'elles ne reconnaissent pas est classée moyenne, même si elle est difficile. « Relancer avec plus fort » monte d'un niveau.
 
-La difficulté est jugée par **Clef**, un modèle de décision sur Ollama Cloud. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Le modèle se choisit dans le réglage `aiguilleur.decision.model` (`clef-2` par défaut, ou `clef`). Pour n'utiliser que les règles : réglage `aiguilleur.decision.mode` sur `regles`.
+La difficulté est jugée par **Clef**, un modèle de décision sur Ollama Cloud. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Le modèle se choisit dans le réglage `aiguilleur.decision.model` (`clef-2` par défaut, ou `clef`). Pour n'utiliser que les règles : réglage `aiguilleur.decision.mode` sur `regles`. Une réponse courte à une proposition ne descend jamais sous le niveau précédent.
 
 Un service qui a atteint sa limite est écarté jusqu'à sa remise à zéro (une heure si la date est inconnue). Sous 10 % restants, il passe en dernier.
 
@@ -151,7 +151,7 @@ En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inc
 - Les conversations et les copies des pièces jointes restent **en clair** sur ton disque, dans le stockage de l'extension, jusqu'à ce que tu les supprimes.
 - La clé Ollama n'entre pas dans l'environnement de l'agent : un relais local l'ajoute aux requêtes.
 - La conversation, code joint compris, est envoyée au service choisi. Après une bascule, le suivant la reçoit aussi.
-- En mode Auto, le texte de chaque question passe aussi par Ollama pour la décision, même si un autre service répond. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question.
+- En mode Auto, le texte de chaque question passe aussi par Ollama pour la décision, même si un autre service répond. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question. Avec un message de moins de 200 caractères, les 800 derniers caractères de la réponse précédente partent aussi, pour que le juge voie ce à quoi tu réponds ; ils peuvent reprendre des données lues dans tes fichiers.
 - Sans dossier approuvé, aucune IA n'agit : Claude sans outils, Antigravity en mode plan dans un dossier vide, Codex avec tout refusé.
 
 ## Licence

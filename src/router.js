@@ -53,6 +53,22 @@ const EASY = [
 // Une question de définition reste simple même si elle porte sur un sujet délicat. « Mon », « ce » : c'est un cas à traiter.
 const DEFINITION = /^(c'est quoi|qu'est[- ]ce qu\p{L}*|what is|define|définis|définition d\p{L}*|que (veut dire|signifie))(?!\p{L})(?!.*(?<!\p{L})(mon|ma|mes|ce|cet|cette|ces|my|this)(?!\p{L}))/u;
 
+// Réponse à une proposition de l'IA : elle n'a pas de difficulté propre. Liste fermée, et non un seuil
+// de longueur, qui attraperait « supprime tout ».
+const REPLY_WORD = "(?:oui|ouais|non|yes|yep|no|nope|ok|okay|d'accord|vas[- ]y|allez|go|fonce|continue[zr]?|fais[- ]le|fais[- ]ça|parfait|volontiers|carrément|bien s[ûu]r|je veux bien|ça marche|c'est bon|les deux|les trois|tout|aucune?|(?:l[ae]|les?) (?:premi[eè]re?|seconde?|deuxi[eè]me|troisi[eè]me)|(?:(?:option|l[ae]) )?(?:[1-9]|[a-d]))";
+const REPLY = new RegExp(`^${REPLY_WORD}(?:[ ,.!]+(?:${REPLY_WORD}|merci|stp|s'il te pla[iî]t))*[ .!…]*$`, 'u');
+function isReply(text) {
+  const t = String(text).toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ').trim();
+  // « ok merci » clôt l'échange, il n'accepte rien.
+  return t !== 'tout' && !/^ok[ ,]+merci/.test(t) && REPLY.test(t);
+}
+
+// Une réponse courte ne descend jamais sous le niveau de ce à quoi elle répond.
+function floor(judged, previousTier) {
+  if (TIERS.indexOf(previousTier) <= TIERS.indexOf(judged.tier)) return judged;
+  return { ...judged, tier: previousTier, reasons: ['réponse courte : niveau précédent gardé'] };
+}
+
 function classify(text, opts = {}) {
   const t = String(text).toLowerCase().replace(/’/g, "'").trim();
   const reasons = [];
@@ -121,4 +137,4 @@ function plan(tier, status = {}, reserve = 0.1, prefs) {
 
 function stronger(tier) { return TIERS[Math.min(TIERS.indexOf(tier) + 1, 2)]; }
 
-module.exports = { classify, plan, candidates, stronger, parseEntry, family, excluded, ORDER, USABLE, TIERS, EFFORTS };
+module.exports = { classify, isReply, floor, plan, candidates, stronger, parseEntry, family, excluded, ORDER, USABLE, TIERS, EFFORTS };

@@ -465,3 +465,16 @@ test('un message en attente se reprend ; « Nouvelle conversation » vide la fil
   assert.deepEqual(provider.items, []);
   assert.deepEqual(provider.queue, []);
 });
+
+test('le juge voit la fin de la réponse précédente avec un message court, pas avec un long', async () => {
+  const c = await chat({});
+  const seen = [];
+  P.decideTier = async (q) => { seen.push(q); return { tier: 'simple', reasons: ['jugée'], usage: { input: 1, output: 0 } }; };
+  for (const text of ['range mes notes', 'oui', 'oui', 'et pour l’autre fichier ?', 'x'.repeat(200)]) await provider.onMessage({ type: 'ask', text });
+  assert.equal(seen[0].previousAnswer, undefined);
+  assert.equal(seen[2].previousAnswer, 'ok');
+  assert.equal(seen[2].previousQuestion, 'range mes notes');
+  assert.equal(seen[3].previousAnswer, 'ok');
+  assert.equal(seen[4].previousAnswer, undefined);
+  assert.ok(c.calls.length);
+});
