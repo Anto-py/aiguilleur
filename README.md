@@ -77,7 +77,7 @@ Tu peux ensuite remettre « Auto » : l'extension choisira l'IA à ta place.
 | Réflexion | Niveau demandé au modèle, qui l'emporte sur l'ordre des modèles. « Auto » suit le niveau écrit dans l'ordre, sinon le réglage de chaque service. Sinon, le niveau le plus proche que le modèle propose. |
 | Permissions | Équilibré, prudent ou libre (voir « Agent »). |
 | Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter ; Entrée met alors le message en attente). |
-| Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. Il signale les anciens messages non renvoyés (au-delà de 60 000 caractères). Taille totale inconnue pour Antigravity. Détail en jetons au survol. |
+| Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. « repris » : l'IA a rouvert sa session et se souvient de ce qu'elle a lu. Il signale aussi les anciens messages non renvoyés (au-delà de 60 000 caractères, dans une session neuve). La place totale est celle du modèle qui vient de répondre, lue auprès de chaque IA. Détail en jetons au survol. |
 
 Pendant une réponse, une ligne au-dessus de la saisie montre l'activité (réfléchit, écrit, agit, sous-agents au travail, accord attendu) et le temps écoulé. L'animation s'arrête quand un accord est attendu, et reste fixe si les animations sont réduites.
 
@@ -146,7 +146,7 @@ Termes employés ci-dessous : **ACP**, le protocole par lequel l'extension pilot
 - Sans git, « Équilibré » se comporte comme « Prudent ».
 - Claude ignore tes règles « toujours autoriser » ; tes interdictions restent. Hors mode libre, chaque appel MCP est demandé.
 - Les hooks s'exécutent sans demander : n'approuve que des dossiers de confiance.
-- Chaque question ouvre une nouvelle session : l'agent reçoit l'historique du chat et relit les fichiers.
+- D'une question à l'autre, chaque IA reprend sa session (voir « Conversations »). Une IA qui arrive dans la conversation reçoit l'historique et le relevé des actions, puis rouvre les fichiers.
 - Interrompu après avoir agi, l'agent ne passe pas le relais : il montre les fichiers modifiés, les commandes et leur sort, puis propose **Continuer**.
 - **Continuer** : en « Auto », une autre IA reprend au même niveau ; la liste du bas permet d'en imposer une. Elle reçoit ce qui a été fait, avec la consigne de vérifier avant d'agir. Vérifie quand même le résultat (`git diff`).
 
@@ -166,8 +166,12 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 ## Conversations
 
 - Le bouton horloge, en haut du panneau, liste les conversations du dossier ouvert, la plus récente d'abord. Tape pour chercher dans les titres (la première question), Entrée pour reprendre.
-- Reprendre renvoie l'historique à l'IA avec ta prochaine question, même si ce n'est pas la même IA. L'agent ne sait pas ce qui a changé dans les fichiers depuis.
-- « Nouvelle conversation » garde l'ancienne. La corbeille de la liste supprime, après confirmation, la conversation et les copies de ses pièces jointes. Rien n'est effacé automatiquement.
+- **Mémoire** : dans un dossier approuvé, une IA qui a déjà répondu dans la conversation reprend sa session, avec ce qu'elle a lu et fait, même après une fermeture de l'éditeur. Si d'autres IA ont répondu entre-temps, elle reçoit les échanges manqués.
+- **Changement d'IA** : la nouvelle ne voit pas la mémoire de la précédente. Elle reçoit les messages et un relevé : fichiers lus et modifiés, commandes et leur sort.
+- **Fermer une session** : c'est toi qui décides quand. Clique sur le compteur de contexte, sous la saisie : la conversation reste, et l'IA qui vient de répondre repartira d'une session neuve, avec l'historique et le relevé. Le compteur passe en jaune à 40 % et en rouge à 80 %, sans rien fermer.
+- Une session neuve s'ouvre aussi si l'ancienne est introuvable, ou restée sur une question arrêtée ou en panne.
+- L'agent ne sait pas ce que tu as changé toi-même dans les fichiers depuis sa dernière réponse.
+- « Nouvelle conversation » garde l'ancienne. La corbeille de la liste supprime, après confirmation, la conversation, les copies de ses pièces jointes et ses sessions chez les IA. Rien n'est effacé automatiquement.
 - **Plusieurs à la fois** : pendant une réponse, « + » ou la liste ouvre une autre conversation, et la réponse continue derrière. Dans la liste, celles où une IA travaille passent en tête avec « en cours », suivies des réponses non lues (« non lu »). Y revenir montre la réponse là où elle en est.
 - Trois réponses avancent en même temps au plus ; la suivante attend son tour. Plus de réponses à la fois, c'est aussi un quota consommé plus vite.
 - La pastille sur l'icône compte les conversations à regarder : accord attendu, ou réponse pas encore vue. Si une conversation cachée attend ton accord, une notification permet de l'ouvrir.
@@ -192,6 +196,7 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 
 - Les jetons (les clés d'accès à tes comptes) de Claude Code, d'Antigravity et de Codex ne sont jamais lus : l'extension lance les programmes officiels. Codex reçoit un lien vers ton fichier de connexion.
 - Les conversations et les copies des pièces jointes restent **en clair** sur ton disque, dans le stockage de l'extension, jusqu'à ce que tu les supprimes.
+- Les sessions des IA restent aussi en clair sur ton disque : celles de Claude Code dans son dossier habituel (`~/.claude`), les autres dans le stockage de l'extension. Elles partent avec la conversation ; un message te prévient si l'une n'a pas pu être effacée. Celles d'avant la 0.13.0 restent.
 - La clé Ollama n'entre pas dans l'environnement de l'agent : un relais local l'ajoute aux requêtes.
 - La conversation, code joint compris, est envoyée au service choisi. Après une bascule, le suivant la reçoit aussi.
 - En mode Auto, le texte de chaque question passe aussi par Ollama pour la décision, même si un autre service répond. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question. Avec un message de moins de 200 caractères, les 800 derniers caractères de la réponse précédente partent aussi, pour que le juge voie ce à quoi tu réponds ; ils peuvent reprendre des données lues dans tes fichiers.

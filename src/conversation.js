@@ -10,7 +10,7 @@ const A = require('./agent');
 const SDK = require('./sdk');
 const D = require('./delegation');
 const { editedPaths, insideProject } = require('./policy');
-const { answer, NAMES } = require('./engine');
+const { answer, trim, NAMES } = require('./engine');
 const { excluded, isReply } = require('./router');
 const { titleOf } = require('./history');
 const { KEY, cfg, folder, projectRoot } = require('./config');
@@ -21,6 +21,16 @@ const STATES = { running: 'en cours', waiting: 'attend un accord', done: 'termin
 const handoff = (name) => `Un autre agent (${name}) a été interrompu avant d'avoir fini la demande ci-dessus. Termine-la à sa place.
 Avant d'agir, lis les fichiers concernés pour vérifier leur état réel : ne refais pas ce qui est fait et n'annule rien.
 Une action au résultat inconnu a pu aboutir : vérifie avant de la relancer. Une action refusée reste refusée.`;
+
+// Place totale laissée aux relevés dans l'historique, les plus récents d'abord.
+const REPORTS = 12000;
+
+// Ce que l'IA suivante doit savoir d'une réponse, en plus de son texte.
+function reportOf(i) {
+  const read = i.read || i.report?.read, actions = i.actions || i.report?.actions;
+  return [...(read?.length ? [`[Fichiers lus par l'agent : ${read.join(', ')}]`] : []),
+    ...(actions?.length ? [`[Actions de l'agent :\n${actions.join('\n')}]`] : [])].join('\n\n');
+}
 
 // Ce que l'interface montre avant que tu répondes.
 function describe(call, root) {
@@ -40,10 +50,15 @@ function realPath(file) {
 
 class Conversation {
   // host : le panneau, qui tient ce qui est commun (quotas, places, historique, affichage).
-  constructor(host, id, items) {
+  // saved : ce que le disque gardait d'autre que les messages.
+  constructor(host, id, items, saved = {}) {
     this.host = host;
     this.id = id;
     this.items = items;
+    // La session de chaque IA : { id, seen, root, delegated }. « seen » : messages déjà vus.
+    this.sessions = saved.sessions || {};
+    this.opened = saved.opened || []; // toutes celles à effacer avec la conversation : { provider, id, root, home }
+    this.tool = saved.tool || D.newName();
     this.asks = new Map();
     this.pending = []; // pièces jointes à la prochaine question
     this.queue = []; // questions envoyées pendant une réponse
@@ -98,7 +113,7 @@ class Conversation {
 
   save() {
     try {
-      this.host.history.save(this.id, this.items);
+      this.host.history.save(this.id, this.items, { sessions: this.sessions, opened: this.opened, tool: this.tool });
       return true;
     } catch (e) {
       this.post({ type: 'error', text: `Conversation non enregistrée : ${e.message}` });
@@ -174,6 +189,8 @@ class Conversation {
     // Relancer après des modifications les ferait une seconde fois.
     if (this.abort || last?.role !== 'assistant' || last.acted) return;
     this.items.pop();
+    // Une session qui a vu la réponse écartée la prendrait pour acquise.
+    for (const [p, s] of Object.entries(this.sessions)) if (s.seen > this.items.length) delete this.sessions[p];
     this.post({ type: 'load', items: this.items });
     await this.execute({ minTier: last.tier });
   }
@@ -196,12 +213,15 @@ class Conversation {
     // La dernière vraie question : ni « oui », ni « Continuer ».
     const prevUser = this.items.slice(0, -1).reverse().find((i) => i.role === 'user' && !i.handoff && !isReply(i.text));
     const stopped = user.handoff ? this.items[this.items.length - 2] : undefined;
+    let room = REPORTS;
+    const reports = this.items.map((i, n) => ({ n, text: reportOf(i) })).reverse()
+      .filter(({ text }) => text && (room -= text.length) >= 0).reduce((all, { n, text }) => all.set(n, text), new Map());
     const messages = this.items.map((i, n) => {
       const files = F.piecesOf(i);
       const content = [i.handoff ? handoff(NAMES[this.items[n - 1].provider]) : i.text, ...files.map(F.describePiece),
         ...(i.cancelled ? ['[Réponse à ce message arrêtée par l’utilisateur avant la fin.]'] : []),
         ...(i.changed?.length ? [`[Fichiers modifiés par l'agent : ${i.changed.join(', ')}]`] : []),
-        ...(i.actions?.length ? [`[Actions de l'agent :\n${i.actions.join('\n')}]`] : []),
+        ...(reports.has(n) ? [reports.get(n)] : []),
         ...(i.subs?.length ? [`[Missions confiées à des sous-agents :\n${i.subs.map((s) => `${s.objectif.slice(0, 200)} : ${STATES[s.state]}`).join('\n')}]`] : [])].join('\n\n');
       return { role: i.role, content, media: F.mediaOf(files) };
     });
@@ -220,7 +240,7 @@ class Conversation {
           // Un message court s'appuie souvent sur ce qui précède ; un long se suffit.
           previousAnswer: user.text.length < 200 ? prev?.text : undefined });
       // Les sous-agents de cette question, et ce qu'ils ont modifié.
-      const turn = (this.turn = { subs: [], changed: new Set(), acted: false });
+      const turn = (this.turn = { subs: [], changed: new Set(), acted: false, messages });
       const asked = D.ASKED.test(user.text);
       let tier;
       if (F.piecesOf(user).some((f) => f.kind === 'other') && (!projectRoot() || !c.enabled.claude)) {
@@ -236,8 +256,9 @@ class Conversation {
         ask: (step, msgs, onText) => this.orchestrate(step, msgs, onText, c, abort.signal, { turn, give: tier === 'difficile' || asked }),
       });
       this.settle(turn);
-      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: [...(r.notes || []), ...this.warnings.values()], fallback: r.fallback, agent: r.agent, acted: r.acted, changed: r.changed, context: r.context, dropped: r.dropped, ...(turn.subs.length ? { subs: turn.subs } : {}) };
+      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: [...(r.notes || []), ...this.warnings.values()], fallback: r.fallback, agent: r.agent, acted: r.acted, changed: r.changed, context: r.context, dropped: r.dropped, resumed: r.resumed, session: !!r.kept, report: r.report, ...(turn.subs.length ? { subs: turn.subs } : {}) };
       this.items.push(item);
+      if (r.kept) this.sessions[r.provider] = { ...r.kept, seen: this.items.length };
       this.post({ type: 'done', item });
     } catch (e) {
       this.settle(this.turn);
@@ -249,7 +270,7 @@ class Conversation {
         const why = e.kind === 'cancel' ? 'arrêt demandé' : e.kind === 'limit' ? 'limite atteinte' : e.message;
         if (e.kind === 'limit') this.host.quota.block(e.provider, e.resetsAt ? e.resetsAt * 1000 : undefined, e.family);
         this.items.push({ role: 'assistant', text: `${e.text ? `${e.text}\n\n` : ''}**Interrompu :** ${why}. Vérifie ce qui a été fait avant de continuer.`,
-          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, notes: [...this.warnings.values()], changed: e.changed, actions: e.actions, ...(this.turn?.subs.length ? { subs: this.turn.subs } : {}) });
+          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, notes: [...this.warnings.values()], changed: e.changed, actions: e.actions, read: e.read, ...(this.turn?.subs.length ? { subs: this.turn.subs } : {}) });
         this.post({ type: 'load', items: this.items });
         if (back.length) {
           this.giveBack(back);
@@ -318,11 +339,33 @@ class Conversation {
     };
   }
 
+  // La session à rouvrir chez cette IA, s'il y en a une d'utilisable.
+  session(provider, root) {
+    const s = this.sessions[provider];
+    return s && s.root === root && s.seen < this.items.length ? s : undefined;
+  }
+
+  // Ferme la session de la dernière IA, sans quitter la conversation. La prochaine question en ouvre une neuve.
+  async endSession() {
+    const last = this.items[this.items.length - 1];
+    if (this.busy || !last?.session || last.ended) return;
+    const yes = 'Fermer la session', name = NAMES[last.provider];
+    const choice = await vscode.window.showWarningMessage(`Aiguilleur : fermer la session de ${name} ?`,
+      { modal: true, detail: `La conversation reste. À la prochaine question, ${name} repartira de l’historique et du relevé de ses actions, sans le contenu des fichiers lus.` }, yes);
+    // Une question a pu partir pendant la confirmation.
+    if (choice !== yes || this.busy || this.items[this.items.length - 1] !== last) return;
+    delete this.sessions[last.provider];
+    last.ended = true;
+    this.save();
+    this.post({ type: 'load', items: this.items });
+  }
+
   // L'agent principal, avec l'outil « deleguer » s'il y a droit. Ollama ne dirige pas : ses petits modèles exécutent.
   async orchestrate(step, messages, onText, c, signal, { turn, give }) {
-    if (!give || !c.delegation || !projectRoot() || step.provider === 'ollama') return this.call(step, messages, onText, c, signal);
+    // Une session ouverte avec l'outil le garde : l'ôter ferait relire tout son contexte au plein tarif.
+    if (!(give || this.session(step.provider, projectRoot())?.delegated) || !c.delegation || !projectRoot() || step.provider === 'ollama') return this.call(step, messages, onText, c, signal);
     let hold;
-    const delegation = await D.startDelegation({ node: A.command(), signal, handle: (mission, stop) => this.delegate(mission, c, stop, turn, hold) });
+    const delegation = await D.startDelegation({ node: A.command(), signal, name: this.tool, handle: (mission, stop) => this.delegate(mission, c, stop, turn, hold) });
     let r;
     try {
       r = await this.call(step, messages, onText, c, signal, { delegation, hold: (h) => { hold = h; } });
@@ -383,10 +426,17 @@ class Conversation {
     const root = projectRoot();
     // Les agents Claude et Ollama passent par le SDK d'Anthropic, téléchargé à la première demande.
     if (root && (step.provider === 'claude' || step.provider === 'ollama')) await SDK.ensure(vscode, signal);
-    // Un sous-agent écrit dans sa carte, pas dans la réponse. Lui et chaque réponse simultanée ont leurs
-    // propres dossiers de réglages, réécrits à chaque lancement.
-    const home = (name) => path.join(this.host.store, `${name}${sub ? '-sous-agent' : ''}${this.slot ? `-${this.slot + 1}` : ''}`);
-    const agent = { root, level: c.level, delegation, hold,
+    // Antigravity et Ollama ont un dossier par conversation, avec leurs sessions, effacé avec elle.
+    // Celui de Codex, trop lourd (36 Mo d'extensions), est commun.
+    const home = (name) => path.join(name === 'codex' ? this.host.store : this.host.sessionsDir(this.id), `${name}${sub ? '-sous-agent' : ''}`);
+    // Quel que soit son remplissage : c'est toi qui fermes une session, par le compteur de contexte.
+    const known = root && !sub ? this.session(step.provider, root) : undefined;
+    // « turn.messages » n'est pas coupé : « seen » compte tous les messages.
+    const missed = known && trim(this.turn.messages.slice(known.seen));
+    const resume = known && { id: known.id, messages: missed, delegated: known.delegated,
+      ...(step.provider === 'claude' ? { media: F.loadMedia(missed.flatMap((m) => m.media || [])) } : {}) };
+    const agent = { root, level: c.level, delegation, hold, resume,
+      onSession: (id) => { if (root && ['claude', 'codex'].includes(step.provider)) this.opened.push({ provider: step.provider, id, root, ...(sub ? { sub: true } : {}) }); },
       onChange: (files) => this.host.touch(this, files.map((f) => realPath(path.resolve(root, f)))),
       onSubagent: sub ? undefined : (s) => this.internal(s, step.provider),
       onTool: sub ? (tool) => { if (!tool.hidden) update({ action: tool.title }); } : (tool) => this.post({ type: 'tool', ...tool }),
@@ -396,6 +446,16 @@ class Conversation {
         update({ state: 'waiting' });
         try { return await this.askUser(call, root, step.provider, sub.id); } finally { update({ state: 'running' }); }
       } : (call) => this.askUser(call, root, step.provider) };
+    try { r = await this.launch(step, c, { base, agent, root, home }); }
+    catch (e) { if (e.spoiled && !sub) delete this.sessions[step.provider]; throw e; }
+    if (root && !sub && r.session) r.kept = { id: r.session, root, delegated: !!delegation };
+    return r;
+  }
+
+  // Lance le programme de l'IA choisie.
+  async launch(step, c, { base, agent, root, home }) {
+    const { messages } = base;
+    let r;
     if (step.provider === 'claude') {
       let overage = false;
       const onQuota = (i) => {
@@ -410,7 +470,10 @@ class Conversation {
     } else if (step.provider === 'antigravity') {
       const chosen = step.model || c.agyModel;
       const agy = { ...base, cmd: c.agyPath, model: excluded('antigravity', chosen) ? '' : chosen };
+      // En chat, Antigravity ne dit pas la taille de sa fenêtre : demandée à part, pendant la réponse.
+      const size = root ? undefined : A.antigravityContextSize({ cmd: c.agyPath, cwd: this.host.cwd, home: home('antigravity'), model: agy.model });
       r = root ? await A.askAntigravityAgent({ ...agy, ...agent, home: home('antigravity') }) : await P.askAntigravity(agy);
+      if (r.context && !r.context.size) r.context.size = await size;
     } else if (step.provider === 'codex') {
       const codex = { ...base, cmd: c.codexPath, model: step.model, home: home('codex') };
       r = await A.askCodexAgent(root ? { ...codex, ...agent }

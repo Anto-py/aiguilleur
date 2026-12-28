@@ -34,7 +34,7 @@ select{color:var(--vscode-dropdown-foreground);background:var(--vscode-dropdown-
 .chip button{padding:0 6px;border:0;font-size:13px}
 .bar select{padding:2px;flex:1 1 64px;min-width:0;font-size:11px}
 #foot{display:flex;gap:8px;align-items:baseline;margin-top:3px;font-size:11px;color:var(--vscode-descriptionForeground)}
-#context{margin-left:auto;white-space:nowrap}#context.full{color:var(--vscode-editorWarning-foreground)}
+#context{margin-left:auto;white-space:nowrap;font-size:inherit;padding:0 4px;color:inherit;background:transparent}#context:hover:enabled{color:var(--vscode-foreground);background:var(--vscode-toolbar-hoverBackground)}#context:disabled{opacity:1}#context.half,#context.half:hover:enabled{color:var(--vscode-editorWarning-foreground)}#context.full,#context.full:hover:enabled{color:var(--vscode-errorForeground)}
 button:disabled,select:disabled{opacity:.5;cursor:default}
 body.drag{outline:2px dashed var(--vscode-focusBorder);outline-offset:-4px}
 .tool{font:11px var(--vscode-editor-font-family);color:var(--vscode-descriptionForeground);white-space:pre-wrap;overflow-wrap:anywhere}

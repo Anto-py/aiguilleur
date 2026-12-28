@@ -78,7 +78,9 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
     emit({ type: 'start', provider: step.provider, model: step.model, name: NAMES[step.provider], tier, reasons, notes: [...notes, ...failures], fallback });
     try {
       const r = await ask(step, kept, (t) => emit({ type: 'text', text: t }));
-      return { ...r, provider: step.provider, tier, reasons, notes: [...notes, ...failures, ...(r.note ? [r.note] : [])], fallback, dropped: messages.length - kept.length };
+      return { ...r, provider: step.provider, tier, reasons, notes: [...notes, ...failures, ...(r.note ? [r.note] : [])], fallback,
+        // Une session reprise a gardé les anciens messages.
+        dropped: r.resumed ? 0 : messages.length - kept.length };
     } catch (e) {
       // Arrêt demandé, ou agent interrompu après avoir agi : pas de relais automatique.
       if (e.kind === 'cancel' || e.acted) throw Object.assign(e, { provider: step.provider, tier, reasons });

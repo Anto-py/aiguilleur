@@ -1,6 +1,7 @@
 'use strict';
 const vscode = require('vscode');
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 const { fileURLToPath } = require('url');
 const F = require('./pieces');
@@ -12,6 +13,7 @@ const { ComposeEditor, PRESETS, presetOrder, profileOrder, sanitizeOrder, saniti
 const { History, pickConversation, newId } = require('./history');
 const { Conversation } = require('./conversation');
 const { Slots } = require('./slots');
+const SDK = require('./sdk');
 const { KEY, PANEL, cfg, folder } = require('./config');
 
 // Ce que le chat affiche : l'agent est-il actif, et sinon pourquoi.
@@ -43,7 +45,7 @@ class Chat {
     const id = this.ctx.workspaceState.get('conversation');
     const found = id && this.history.read(id);
     const old = found ? undefined : this.ctx.workspaceState.get('chat');
-    this.current = new Conversation(this, found ? id : newId(), found?.items || old || []);
+    this.current = new Conversation(this, found ? id : newId(), found?.items || old || [], found);
     this.conversations.set(this.current.id, this.current);
     this.ctx.workspaceState.update('conversation', this.current.id);
     if (old?.length && this.current.save()) this.ctx.workspaceState.update('chat', undefined);
@@ -110,7 +112,7 @@ class Chat {
 <button type="button" id="pick" class="ghost icon" title="Joindre un fichier de l’ordinateur" aria-label="Joindre un fichier"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M12.5 7.5 8 12a3 3 0 0 1-4.2-4.2l5-5a2 2 0 0 1 2.8 2.8l-5 5a1 1 0 0 1-1.4-1.4L9.5 5"/></svg></button>
 <button type="button" id="attach" class="ghost icon" title="Joindre la sélection, ou le fichier ouvert" aria-label="Joindre le code">&lt;/&gt;</button>
 <button id="send" type="submit" class="icon" title="Envoyer" aria-label="Envoyer">↑</button></div>
-<div id="foot"><div id="agent" aria-live="polite"></div><div id="context" title="Place occupée dans la mémoire de travail du modèle au dernier échange"></div></div></form>
+<div id="foot"><div id="agent" aria-live="polite"></div><button type="button" id="context" disabled></button></div></form>
 <script nonce="${nonce}" src="${uri('chat.js')}"></script></body></html>`;
     view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.post({ type: 'error', text: e.message })));
     view.onDidDispose(() => { this.view = undefined; for (const conv of this.conversations.values()) conv.denyAll(); });
@@ -128,6 +130,7 @@ class Chat {
     else if (m.type === 'retry') await conv.retry();
     else if (m.type === 'continue') await conv.resume(m.forced);
     else if (m.type === 'stop') conv.abort?.abort();
+    else if (m.type === 'end-session') await conv.endSession();
     else if (m.type === 'unqueue') conv.unqueue(m.id);
     else if (m.type === 'attach') conv.attach();
     else if (m.type === 'pick') await conv.pick();
@@ -171,7 +174,7 @@ class Chat {
     }
     this.current = conv;
     this.conversations.set(conv.id, conv);
-    if (left !== conv && !left.held) this.conversations.delete(left.id);
+    if (left !== conv && !left.held) this.release(left);
     this.ctx.workspaceState.update('conversation', conv.id);
     conv.show({ carry });
     this.look();
@@ -185,19 +188,48 @@ class Chat {
     if (!conv) {
       const found = this.history.read(id);
       if (!found) return this.post({ type: 'error', text: 'Cette conversation est illisible.' });
-      conv = new Conversation(this, id, found.items);
+      conv = new Conversation(this, id, found.items, found);
     }
     this.show(conv);
     vscode.commands.executeCommand('aiguilleur.chat.focus');
   }
+  // Plus rien à garder en mémoire. Sans message, elle n'est pas sur le disque : ses sessions partent aussi.
+  release(conv) {
+    this.conversations.delete(conv.id);
+    if (!conv.items.length) this.erase(conv.id, conv.opened);
+  }
+  // Où Antigravity et Ollama rangent les sessions d'une conversation.
+  sessionsDir(id) { return path.join(this.store, 'sessions', id); }
+  // Efface les sessions des IA, en arrière-plan.
+  async erase(id, opened = []) {
+    const c = cfg(), left = [];
+    try { fs.rmSync(this.sessionsDir(id), { recursive: true, force: true }); } catch { left.push('Antigravity ou Ollama'); }
+    const groups = new Map();
+    for (const s of opened) {
+      const key = JSON.stringify([s.provider, s.root, !!s.sub]);
+      groups.set(key, [...(groups.get(key) || []), s]);
+    }
+    for (const list of groups.values()) {
+      const { provider, root, sub } = list[0], ids = list.map((s) => s.id);
+      try {
+        if (provider === 'claude' && !SDK.present()) throw new Error('composant Claude absent');
+        const cwd = fs.existsSync(root) ? root : this.store;
+        const kept = await A.eraseSessions({ provider, ids, root: cwd, cmd: provider === 'codex' ? c.codexPath : c.claudePath, home: path.join(this.store, `codex${sub ? '-sous-agent' : ''}`) });
+        if (kept.length) throw new Error('refusé');
+      } catch { left.push(provider === 'codex' ? 'Codex' : 'Claude Code'); }
+    }
+    if (left.length) vscode.window.showWarningMessage(`Aiguilleur : conversation supprimée, mais des sessions sont restées chez ${[...new Set(left)].join(' et ')}.`);
+  }
   forget(id) {
     const conv = this.conversations.get(id);
     if (conv?.busy) return vscode.window.showInformationMessage('Aiguilleur : une réponse est en cours dans cette conversation. Ouvre-la et arrête-la avant de la supprimer.');
-    const items = conv ? conv.items : this.history.read(id)?.items || [];
+    const saved = conv || this.history.read(id);
+    const items = saved?.items || [];
     F.discard([...items.flatMap(F.piecesOf), ...(conv?.pending || [])], this.pieces);
     this.history.remove(id);
+    this.erase(id, saved?.opened);
     this.unread.delete(id);
-    if (conv) Object.assign(conv, { items: [], pending: [], missed: [] });
+    if (conv) Object.assign(conv, { items: [], pending: [], missed: [], opened: [], sessions: {} });
     if (conv === this.current) this.show(new Conversation(this, newId(), []));
     else this.conversations.delete(id);
     this.badge();
@@ -232,7 +264,7 @@ class Chat {
   }
   finished(conv) {
     if (!this.seen(conv)) this.unread.add(conv.id);
-    if (conv !== this.current && !conv.held) this.conversations.delete(conv.id);
+    if (conv !== this.current && !conv.held) this.release(conv);
     this.badge();
   }
   // Appelé quand une demande d'accord arrive ou se ferme : une seule notification tant qu'on n'est pas allé voir.

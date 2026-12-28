@@ -42,6 +42,13 @@ async function prompt(id, text) {
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'terminé' } });
     return send({ id, result: { stopReason: 'end_turn' } });
   }
+  if (text.includes('lit puis')) {
+    update({ sessionUpdate: 'tool_call', toolCallId: 'l1', kind: 'read', title: 'Read File', locations: [{ path: `${cwd}/lu.md` }], status: 'completed' });
+    fs.writeFileSync(`${cwd}/par_commande.md`, 'x');
+    update({ sessionUpdate: 'tool_call', toolCallId: 'l2', kind: 'execute', title: 'cmd', rawInput: { command: 'echo x > par_commande.md' }, status: 'completed' });
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'terminé' } });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
   if (text.includes('attends')) return;
   if (text.includes('mode')) return update({ sessionUpdate: 'current_mode_update', currentModeId: 'bypassPermissions' });
   if (text.includes('quota seul')) return quota(id);
@@ -70,10 +77,19 @@ process.stdin.on('data', (d) => {
     if (!m.method) { waiting.get(m.id)(m.result); continue; }
     note({ method: m.method, params: m.params });
     if (m.method === 'initialize') note({ env: Object.fromEntries(Object.entries(process.env).filter(([k, v]) => /^ANTHROPIC|^CLAUDE_CONFIG/.test(k) || v.includes('cle-secrete'))) });
-    if (m.method === 'session/new') { cwd = m.params.cwd; servers = m.params.mcpServers; send({ id: m.id, result: { sessionId: 's', configOptions: [{ id: 'model', category: 'model', currentValue: 'sonnet', options: [{ value: 'sonnet' }, { value: 'haiku' }, { value: 'gemini-4-neon' }] },
+    if (m.method === 'session/resume' && m.params.sessionId === 'perdue') { send({ id: m.id, error: { code: -32002, message: 'Resource not found' } }); continue; }
+    // L'ancienne conversation est redite à la réouverture.
+    if (m.method === 'session/resume') {
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ancienne réponse' } });
+      update({ sessionUpdate: 'tool_call', toolCallId: 'vieux', kind: 'edit', title: 'Write vieux.txt', locations: [{ path: `${m.params.cwd}/vieux.txt` }], status: 'completed' });
+    }
+    if (['session/new', 'session/resume'].includes(m.method)) { cwd = m.params.cwd; servers = m.params.mcpServers; send({ id: m.id, result: { ...(m.method === 'session/new' ? { sessionId: 's' } : {}), configOptions: [{ id: 'model', category: 'model', currentValue: 'sonnet', options: [{ value: 'sonnet' }, { value: 'haiku' }, { value: 'gemini-4-neon' }] },
       { id: 'effort', category: 'thought_level', currentValue: 'medium', options: [{ value: 'default' }, { value: 'low' }, { value: 'medium' }, { value: 'high' }] }] } }); }
     else if (m.method === 'session/set_mode' && m.params.modeId === 'auto' && process.env.FAUX_SANS_AUTO) send({ id: m.id, error: { code: -32602, message: 'mode indisponible' } });
     else if (m.method === 'session/prompt') prompt(m.id, m.params.prompt[0].text);
-    else if (m.id !== undefined) send({ id: m.id, result: {} });
+    else if (m.id !== undefined) {
+      send({ id: m.id, result: {} });
+      if (m.params?.configId === 'model') update({ sessionUpdate: 'usage_update', used: 0, size: m.params.value === 'haiku' ? 200000 : 1048576 });
+    }
   }
 });

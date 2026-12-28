@@ -25,10 +25,12 @@ Réponse attendue : ${m.reponse_attendue}
 
 Termine par une réponse concise : l'agent qui t'envoie ne voit qu'elle.`;
 
+// Un nom imprévisible : un projet ne peut pas déclarer un serveur homonyme pour obtenir l'accord automatique.
+// Il reste le même pendant une conversation : en changer ferait relire tout le contexte au plein tarif.
+const newName = () => `aiguilleur_${crypto.randomBytes(3).toString('hex')}`;
+
 // node : { cmd, env } pour lancer mcp.js. handle(mission, signal) renvoie { text, isError }.
-function startDelegation({ node, handle, signal, waitMs = WAIT_MS }) {
-  // Un nom imprévisible : un projet ne peut pas déclarer un serveur homonyme pour obtenir l'accord automatique.
-  const name = `aiguilleur_${crypto.randomBytes(3).toString('hex')}`;
+function startDelegation({ node, handle, signal, name = newName(), waitMs = WAIT_MS }) {
   const token = crypto.randomBytes(24).toString('hex');
   const abort = new AbortController();
   const stop = () => abort.abort();
@@ -84,4 +86,4 @@ function startDelegation({ node, handle, signal, waitMs = WAIT_MS }) {
   });
 }
 
-module.exports = { startDelegation, prompt, instruction, ASKED, FIELDS };
+module.exports = { startDelegation, newName, prompt, instruction, ASKED, FIELDS };

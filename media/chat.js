@@ -150,17 +150,26 @@ function chips(list) {
   }));
 }
 const short = (n) => (n >= 1e6 ? `${(n / 1e6).toLocaleString('fr', { maximumFractionDigits: 1 })} M` : n >= 1000 ? `${Math.round(n / 1000)} k` : String(n));
-// Compteur de fenêtre de contexte : la place prise au dernier échange. Le détail est dans l'infobulle.
-function contextMeter(c, dropped) {
+// Compteur de fenêtre de contexte : la place prise au dernier échange. Un clic ferme la session.
+function contextMeter({ context: c, dropped, resumed, session, ended } = {}) {
   const box = $('context');
   const pct = c?.size ? Math.min(100, Math.round((c.used / c.size) * 100)) : null;
-  box.className = pct >= 80 ? 'full' : '';
-  box.textContent = !c ? '' : pct === null ? `Contexte ${short(c.used)}` : `Contexte ${pct < 1 ? '< 1' : pct} %`;
+  box.className = ended || pct < 40 ? '' : pct < 80 ? 'half' : 'full';
+  box.disabled = !session || !!ended;
+  if (ended) {
+    box.textContent = 'Session fermée';
+    box.title = 'La prochaine question ouvrira une session neuve, avec l’historique et le relevé des actions.';
+    return;
+  }
+  box.textContent = !c ? (session ? 'Session ouverte' : '') : pct === null ? `Contexte ${short(c.used)}` : `Contexte ${pct < 1 ? '< 1' : pct} %`;
   box.title = 'Place occupée dans la mémoire de travail du modèle au dernier échange'
     + (!c ? '' : pct === null ? ` : ${short(c.used)} jetons, taille inconnue` : ` : ${short(c.used)} / ${short(c.size)} jetons`);
+  if (resumed) { box.textContent += ' · repris'; box.title += '. Session reprise : cette IA se souvient de ce qu’elle a lu et fait plus tôt'; }
   if (dropped) box.textContent += ` · ${dropped} oublié${dropped > 1 ? 's' : ''}`;
-  if (dropped) box.title += `. ${dropped} ancien${dropped > 1 ? 's' : ''} message${dropped > 1 ? 's' : ''} non renvoyé${dropped > 1 ? 's' : ''}.`;
+  if (dropped) box.title += `. ${dropped} ancien${dropped > 1 ? 's' : ''} message${dropped > 1 ? 's' : ''} non renvoyé${dropped > 1 ? 's' : ''}`;
+  if (session) box.title += '. Clique pour fermer la session et repartir d’une neuve.';
 }
+$('context').onclick = () => { if (!busy) tell({ type: 'end-session' }); };
 const when = (t) => new Date(t).toLocaleString('fr', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 // Le menu ne propose que les IA activées dans les réglages.
 function choices(services) {
@@ -339,7 +348,7 @@ addEventListener('message', ({ data: m }) => {
     if (m.id && m.id !== conv) switchTo(m.id, m.carry);
     log.textContent = ''; live = null; subs.clear(); m.items.forEach(add);
     const last = [...m.items].reverse().find((i) => i.role === 'assistant');
-    contextMeter(last?.context, last?.dropped);
+    contextMeter(last);
     if (!m.items.length) { log.append(el('p', 'empty')); intro(); }
     if (m.busy !== undefined) setBusy(m.busy, m.since); retryButton(); bottom();
   } else if (m.type === 'busy') { if (m.busy) subs.clear(); setBusy(m.busy); }
@@ -356,13 +365,13 @@ addEventListener('message', ({ data: m }) => {
   else if (m.type === 'permission') permission(m);
   else if (m.type === 'agent-note' && live) live.actions.append(el('div', 'note', m.text));
   else if (m.type === 'text' && live) { live.text += m.text; does('écrit'); pending = pending || requestAnimationFrame(draw); }
-  else if (m.type === 'done') { live?.box.remove(); live = null; subs.clear(); const n = near(); add(m.item); contextMeter(m.item.context, m.item.dropped); retryButton(); if (n) bottom(); }
+  else if (m.type === 'done') { live?.box.remove(); live = null; subs.clear(); const n = near(); add(m.item); contextMeter(m.item); retryButton(); if (n) bottom(); }
   else if (m.type === 'error') { live?.box.remove(); live = null; subs.clear(); log.append(el('div', 'error', m.text)); if (m.restore && (m.restore.force || !input.value)) restore(m.restore.text); bottom(); }
   else if (m.type === 'user') { add(m.item); retryButton(); bottom(); }
   else if (m.type === 'queue') queued(m.items);
   else if (m.type === 'restore') restore(m.text);
   else if (m.type === 'pending') chips(m.files);
-  else if (m.type === 'context') contextMeter(m.context);
+  else if (m.type === 'context') contextMeter({ context: m.context });
   else if (m.type === 'quota') {
     choices(m.services); quota(m.status, m.services); agentLine(m.agent);
     $('effort').value = m.settings.effort; $('level').value = m.settings.level; $('cost').value = m.settings.cost;

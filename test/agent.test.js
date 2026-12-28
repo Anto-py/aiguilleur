@@ -239,3 +239,43 @@ test('sous-agent en arrière-plan : jamais dit terminé, ses actions sont suivie
   assert.ok(!cards.some((s) => s.state === 'done' || s.result));
   assert.deepEqual([cards.at(-1).state, cards.at(-1).action, cards.at(-1).background], ['running', 'Read a.js', true]);
 });
+
+const methods = (r) => r.received.map((x) => x.method).filter((m) => /^session\/(new|resume)$/.test(m));
+const sentText = (r) => r.received.find((x) => x.method === 'session/prompt').params.prompt[0].text;
+const old = [{ role: 'user', content: 'avant' }, { role: 'assistant', content: 'réponse' }, { role: 'user', content: 'commande' }];
+
+test('session reprise : seule la question part, et l’ancienne conversation redite ne s’affiche pas', async () => {
+  const opened = [];
+  const r = await run('', { messages: old, resume: { id: 'connue', messages: old.slice(2) }, onSession: (id) => opened.push(id) });
+  assert.deepEqual(methods(r), ['session/resume']);
+  assert.equal(sentText(r), 'commande');
+  assert.equal(r.result.text, 'terminé');
+  assert.deepEqual(r.result.changed, []);
+  assert.deepEqual([r.result.session, r.result.resumed], ['connue', true]);
+  assert.deepEqual(opened, [], 'elle est déjà connue');
+});
+
+test('session reprise après une autre IA : elle reçoit les échanges manqués, avec l’avertissement', async () => {
+  const r = await run('', { messages: old, resume: { id: 'connue', messages: old } });
+  assert.match(sentText(r), /poursuivie avec d'autres IA[\s\S]*relis-les[\s\S]*avant[\s\S]*réponse[\s\S]*commande$/);
+});
+
+test('session introuvable : une neuve reçoit tout l’historique', async () => {
+  const opened = [];
+  const r = await run('', { messages: old, resume: { id: 'perdue', messages: old.slice(2) }, onSession: (id) => opened.push(id) });
+  assert.deepEqual(methods(r), ['session/resume', 'session/new']);
+  assert.match(sentText(r), /Conversation jusqu'ici[\s\S]*avant/);
+  assert.deepEqual([r.result.session, r.result.resumed], ['s', false]);
+  assert.deepEqual(opened, ['s']);
+});
+
+test('une session n’est écartée que si elle a reçu la question', async () => {
+  assert.equal((await run('quota seul')).error.spoiled, true);
+  assert.equal((await run('commande', { model: 'inconnu' })).error.spoiled, undefined);
+});
+
+test('le relevé d’une réponse : fichiers lus, commandes et leur sort, fichier écrit par une commande', async () => {
+  const { result } = await run('lit puis écrit par commande');
+  assert.deepEqual(result.report, { read: ['lu.md'], actions: ['echo x > par_commande.md : fait'] });
+  assert.deepEqual(result.changed, ['par_commande.md']);
+});

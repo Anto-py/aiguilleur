@@ -34,12 +34,13 @@ class History {
       return found && { id, title: titleOf(found.items), date: found.date_modified };
     }).filter(Boolean).sort((a, b) => String(b.date).localeCompare(String(a.date)));
   }
-  save(id, items) {
+  // extra : les sessions des IA, pour les reprendre et les effacer.
+  save(id, items, extra = {}) {
     if (!items.length) return this.remove(id);
     const file = this.file(id);
     fs.mkdirSync(this.dir, { recursive: true });
     // Écrit à côté puis renomme : une fermeture brutale ne laisse pas un fichier à moitié écrit.
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify({ date_modified: new Date().toISOString(), items }), { mode: 0o600 });
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...extra, date_modified: new Date().toISOString(), items }), { mode: 0o600 });
     fs.renameSync(`${file}.tmp`, file);
   }
   remove(id) { fs.rmSync(this.file(id), { force: true }); }

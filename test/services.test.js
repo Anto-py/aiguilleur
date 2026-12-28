@@ -55,6 +55,14 @@ test('Codex : configuration isolée, projet et parents déclarés non fiables, c
   const config = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
   for (const dir of [fs.realpathSync(root), path.dirname(root), '/']) assert.ok(config.includes(`[projects.${JSON.stringify(dir)}]\ntrust_level = "untrusted"`), dir);
   assert.throws(() => A.prepareCodexHome(tmp(), root, path.join(tmp(), 'absent')), /codex login/);
+  // Dossier commun : un autre projet s'ajoute, ce qu'un agent aurait glissé dans les réglages disparaît.
+  const other = project();
+  fs.appendFileSync(path.join(home, 'config.toml'), '\napproval_policy = "never"\n');
+  A.prepareCodexHome(home, other, auth);
+  const both = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
+  for (const dir of [root, other]) assert.ok(both.includes(`[projects.${JSON.stringify(fs.realpathSync(dir))}]`), dir);
+  assert.doesNotMatch(both, /never/);
+  assert.equal(both.match(/^\[/gm).length, both.match(/"untrusted"/g).length);
 });
 
 test('Codex : sans bac à sable tout est demandé ; libre agit dans son bac à sable ; chat refuse', async () => {
@@ -102,4 +110,23 @@ test('relais Ollama : ajoute la clé, refuse tout autre jeton et tout autre chem
   assert.equal(await get('/api/tags', proxy.token), 404);
   assert.deepEqual(seen, [['/v1/messages', 'Bearer cle-secrete']]);
   proxy.close(); target.close();
+});
+
+test('effacer des sessions : la commande propre à chaque IA', async () => {
+  for (const [provider, method, key] of [['codex', 'thread/delete', 'threadId'], ['claude', 'session/delete', 'sessionId']]) {
+    const log = path.join(tmp(), 'recu.json');
+    const left = await A.eraseSessions({ provider, ids: ['a', 'b'], root: tmp(),
+      launch: () => require('child_process').spawn(process.execPath, [path.join(__dirname, 'faux_adaptateur.js')], { env: { ...process.env, FAUX_LOG: log } }) });
+    assert.deepEqual(left, []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(log)).filter((x) => x.method === method).map((x) => x.params[key]), ['a', 'b']);
+  }
+});
+
+test('Antigravity : la fenêtre du modèle est lue sans poser de question ; introuvable, elle reste inconnue', async () => {
+  const log = path.join(tmp(), 'recu.json');
+  process.env.FAUX_LOG = log;
+  const size = (options) => A.antigravityContextSize({ cwd: tmp(), home: tmp(), adapter: [process.execPath, [path.join(__dirname, 'faux_adaptateur.js')]], ...options });
+  assert.equal(await size({ model: 'gemini-4-neon-low' }), 1048576);
+  assert.ok(!JSON.parse(fs.readFileSync(log)).some((x) => x.method === 'session/prompt'));
+  assert.equal(await size({ model: 'inexistant' }), undefined);
 });

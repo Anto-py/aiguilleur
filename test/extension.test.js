@@ -74,7 +74,7 @@ async function chat(changes, fail = []) {
   });
   const state = () => { const d = {}; return { get: (k) => d[k], update: async (k, v) => { d[k] = v; } }; };
   // Aucun agent réel : chacun est remplacé, sauf celui que le test fournit.
-  Object.assign(A, { askCodexAgent: fake('codex'), askAntigravityAgent: fake('antigravity'), askOllamaAgent: fake('ollama'), listCodexModels: async () => [{ id: 'codex-1' }] });
+  Object.assign(A, { eraseSessions: async () => [], antigravityContextSize: async () => 1048576, askCodexAgent: fake('codex'), askAntigravityAgent: fake('antigravity'), askOllamaAgent: fake('ollama'), listCodexModels: async () => [{ id: 'codex-1' }] });
   await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: fs.mkdtempSync(path.join(os.tmpdir(), 'aiguilleur-')) }, extensionUri: '/ext', secrets: { get: async () => 'clé' } });
   const posted = [];
   provider.view = { webview: { postMessage: (m) => posted.push(m) } };
@@ -724,19 +724,26 @@ test('le même fichier modifié par deux conversations en cours : prévenu une f
   for (const conv of [a, provider.current]) assert.match(conv.items.at(-1).notes.join(), /aussi été modifié/);
 });
 
-test('les réponses simultanées n’écrivent pas dans les mêmes dossiers de réglages', async () => {
+test('chaque conversation a son dossier de réglages, retrouvé à la question suivante', async () => {
   fresh();
   const work = [];
-  const c = await agentChat(async () => {}, { 'order.difficile': ['codex'] });
-  A.askCodexAgent = (o) => new Promise((resolve) => { work.push({ home: path.basename(o.home), end: () => resolve({ text: 'ok', model: 'faux', agent: true }) }); });
+  const c = await agentChat(async () => {}, { 'order.difficile': ['antigravity'] });
+  A.askAntigravityAgent = (o) => new Promise((resolve) => { work.push({ home: path.relative(provider.store, o.home), end: () => resolve({ text: 'ok', model: 'faux', agent: true }) }); });
   const first = c.ask();
   while (work.length < 1) await soon();
+  const a = provider.current.id;
   later();
   const second = c.ask();
   while (work.length < 2) await soon();
-  assert.deepEqual(work.map((w) => w.home), ['codex', 'codex-2']);
+  const b = provider.current.id;
   for (const w of work) w.end();
   await Promise.all([first, second]);
+  provider.open(a);
+  const third = c.ask();
+  while (work.length < 3) await soon();
+  work[2].end();
+  await third;
+  assert.deepEqual(work.map((w) => w.home), [a, b, a].map((id) => path.join('sessions', id, 'antigravity')));
 });
 
 test('supprimer une conversation en cours est refusé', async () => {
@@ -763,4 +770,115 @@ test('quitter une conversation vide emporte la question commencée et ses pièce
   provider.open(a);
   assert.equal(c.posted.filter((m) => m.type === 'load').at(-1).carry, true);
   assert.deepEqual(c.posted.filter((m) => m.type === 'pending').at(-1).files.map((f) => f.name), ['n.txt']);
+});
+
+// Deux IA qui gardent leur session : chaque appel note ce qu'il a reçu.
+async function withSessions(changes = {}) {
+  const seen = [];
+  const agent = (name) => async (o) => {
+    const id = o.resume?.id || `${name}-${seen.length}`;
+    if (!o.resume) o.onSession(id);
+    seen.push({ name, resume: o.resume?.id, missed: o.resume?.messages.map((m) => m.content), all: o.messages.map((m) => m.content), delegation: o.delegation?.name });
+    return { text: `réponse ${seen.length}`, model: name, agent: true, session: id, resumed: !!o.resume, context: { used: 1000, size: 200000 }, report: { read: ['lu.md'], actions: ['npm test : fait'] } };
+  };
+  const c = await agentChat(agent('claude'), changes);
+  A.askCodexAgent = agent('codex');
+  return { ...c, seen, send: (text, forced) => provider.onMessage({ type: 'ask', text, forced }) };
+}
+
+test('la même IA reprend sa session ; après une autre, elle reçoit ce qu’elle a manqué', async () => {
+  const c = await withSessions();
+  await c.send('un', 'claude');
+  await c.send('deux', 'claude');
+  assert.equal(c.seen[1].resume, 'claude-0');
+  assert.deepEqual(c.seen[1].missed, ['deux']);
+  await c.send('trois', 'codex');
+  assert.equal(c.seen[2].resume, undefined);
+  assert.match(c.seen[2].all.join('\n'), /un[\s\S]*Fichiers lus par l'agent : lu\.md[\s\S]*npm test : fait/);
+  await c.send('quatre', 'claude');
+  assert.equal(c.seen[3].resume, 'claude-0');
+  assert.equal(c.seen[3].missed.length, 3);
+  assert.match(c.seen[3].missed.join('\n'), /^trois[\s\S]*réponse 3[\s\S]*quatre$/);
+});
+
+test('les sessions survivent à la fermeture, et s’effacent avec la conversation', async () => {
+  const c = await withSessions(), erased = [];
+  A.eraseSessions = async (o) => { erased.push([o.provider, o.ids]); return []; };
+  await c.send('un', 'claude');
+  const id = provider.current.id;
+  later();
+  provider.open(id);
+  await c.send('deux', 'claude');
+  assert.equal(c.seen[1].resume, 'claude-0');
+  await c.send('trois', 'codex');
+  const dir = provider.sessionsDir(id);
+  fs.mkdirSync(dir, { recursive: true });
+  provider.forget(id);
+  while (erased.length < 2) await soon();
+  assert.deepEqual(erased, [['claude', ['claude-0']], ['codex', ['codex-2']]]);
+  assert.ok(!fs.existsSync(dir));
+});
+
+test('réponse relancée : session neuve, car l’ancienne a vu la réponse écartée', async () => {
+  const c = await withSessions();
+  await c.send('un', 'claude');
+  await provider.onMessage({ type: 'retry' });
+  assert.equal(c.seen[1].resume, undefined);
+});
+
+test('une session presque pleine continue ; elle ne se ferme que sur demande confirmée', async () => {
+  const c = await withSessions(), warn = vscode.window.showWarningMessage;
+  const working = A.askClaudeAgent;
+  A.askClaudeAgent = async (o) => ({ ...await working(o), context: { used: 199000, size: 200000 } });
+  try {
+    await c.send('un', 'claude');
+    await c.send('deux', 'claude');
+    assert.equal(c.seen[1].resume, 'claude-0');
+    vscode.window.showWarningMessage = async () => undefined;
+    await provider.onMessage({ type: 'end-session' });
+    await c.send('trois', 'claude');
+    assert.equal(c.seen[2].resume, 'claude-0', 'annulé : rien ne change');
+    vscode.window.showWarningMessage = async (_, options, yes) => yes;
+    await provider.onMessage({ type: 'end-session' });
+    assert.equal(c.posted.filter((m) => m.type === 'load').at(-1).items.at(-1).ended, true);
+    await c.send('quatre', 'claude');
+    assert.equal(c.seen[3].resume, undefined);
+    assert.match(c.seen[3].all.join('\n'), /un[\s\S]*trois[\s\S]*npm test : fait/);
+    assert.equal(provider.current.opened.length, 2, 'l’ancienne reste à effacer avec la conversation');
+  } finally { vscode.window.showWarningMessage = warn; }
+});
+
+test('une session qui a reçu une question restée sans réponse n’est pas reprise', async () => {
+  const c = await withSessions();
+  await c.send('un', 'claude');
+  const working = A.askClaudeAgent;
+  A.askClaudeAgent = async () => { throw Object.assign(new Error('panne'), { kind: 'error', spoiled: true }); };
+  await c.send('deux', 'claude');
+  A.askClaudeAgent = working;
+  await c.send('trois', 'claude');
+  assert.equal(c.seen[1].resume, undefined);
+});
+
+test('l’outil de délégation garde son nom, et reste dans une session ouverte avec lui', async () => {
+  const c = await withSessions({ 'delegation.enabled': true });
+  await c.send('avec un sous-agent, cherche', 'claude');
+  P.decideTier = async () => ({ tier: 'simple', reasons: [], usage: { input: 1, output: 0 } });
+  await c.send('merci', 'claude');
+  assert.match(c.seen[0].delegation, /^aiguilleur_/);
+  assert.equal(c.seen[1].delegation, c.seen[0].delegation);
+});
+
+test('les relevés gardent une place limitée dans l’historique, les plus récents d’abord', async () => {
+  const c = await withSessions();
+  for (const [n, size] of [[1, 9000], [2, 9000]]) provider.current.items.push({ role: 'user', text: `q${n}` }, { role: 'assistant', text: `r${n}`, provider: 'claude', report: { actions: [`relevé ${n} ${'x'.repeat(size)}`] } });
+  await c.send('suite', 'codex');
+  const sent = c.seen[0].all.join('\n');
+  assert.ok(sent.includes('relevé 2') && !sent.includes('relevé 1') && sent.includes('r1'));
+});
+
+test('Antigravity en simple chat : la taille de sa fenêtre est ajoutée au compteur', async () => {
+  const c = await chat({ 'order.difficile': ['antigravity'] });
+  P.askAntigravity = async () => ({ text: 'ok', model: 'faux', context: { used: 1000 } });
+  await c.ask();
+  assert.deepEqual(c.posted.filter((m) => m.type === 'done').at(-1).item.context, { used: 1000, size: 1048576 });
 });

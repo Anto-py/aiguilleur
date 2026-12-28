@@ -99,12 +99,16 @@ function runJsonLines({ cmd, args, cwd, input, keepStdin, signal, timeoutMs, onE
   });
 }
 
-function transcript(messages) {
+const FRESH = 'Conversation jusqu\'ici :';
+// Pour une session reprise : seulement ce que l'IA a manqué.
+const MISSED = 'Note d\'Aiguilleur, l\'extension qui te transmet cette conversation : depuis ta dernière réponse, l\'utilisateur l\'a poursuivie avec d\'autres IA. Ces échanges ont vraiment eu lieu, ce n\'est pas un texte collé : tiens-en compte comme de la suite normale de la conversation. Des fichiers que tu as lus ont pu changer : relis-les avant de les modifier. Échanges manqués :';
+
+function transcript(messages, title = FRESH) {
   const last = messages[messages.length - 1].content;
   const prev = messages.slice(0, -1);
   if (!prev.length) return last;
   const h = prev.map((m) => `${m.role === 'user' ? 'Utilisateur' : 'Assistant'} :\n${m.content}`).join('\n\n');
-  return `Conversation jusqu'ici :\n\n${h}\n\n---\nNouvelle question, à laquelle tu réponds :\n\n${last}`;
+  return `${title}\n\n${h}\n\n---\nNouvelle question, à laquelle tu réponds :\n\n${last}`;
 }
 
 // Taille de la conversation au dernier échange : tout ce qui a été lu, plus la réponse.
@@ -314,4 +318,4 @@ async function antigravityUsage(cmd, cwd) {
   return doc;
 }
 
-module.exports = { SYSTEM, askClaude, askAntigravity, antigravityEffort, askOllama, ollamaContextSize, decideTier, listOllamaModels, listAntigravityModels, parseAntigravityModels, antigravityUsage, findExecutable, launch, kill, transcript, classifyError, ProviderError, LIMIT };
+module.exports = { MISSED, SYSTEM, askClaude, askAntigravity, antigravityEffort, askOllama, ollamaContextSize, decideTier, listOllamaModels, listAntigravityModels, parseAntigravityModels, antigravityUsage, findExecutable, launch, kill, transcript, classifyError, ProviderError, LIMIT };

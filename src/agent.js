@@ -144,10 +144,11 @@ function nativeSubagent(call) {
 
 // Une session ACP, une question. spec : start() lance le programme, meta accompagne la session,
 // configure() règle modèle et mode et renvoie { model, modes } (les modes tolérés ensuite).
-async function runAgent(spec, { messages, root, level, delegation, hold, signal, timeoutMs, onText, onTool = () => {}, onPermission, onQuota = () => {}, onContext = () => {}, onChange = () => {}, onSubagent }) {
+// resume : { id, messages, delegated }, la session à rouvrir et les messages qu'elle n'a pas vus.
+async function runAgent(spec, { messages, resume, root, level, delegation, hold, signal, timeoutMs, onText, onTool = () => {}, onPermission, onQuota = () => {}, onContext = () => {}, onChange = () => {}, onSession = () => {}, onSubagent }) {
   if (signal?.aborted) throw new P.ProviderError('cancel', 'Arrêté');
   const child = spec.start();
-  let text = '', gap = false, sessionId, acted = false, refused = false, pending = 0, timer, context, modes;
+  let text = '', gap = false, sessionId, resumed = false, prompted = false, lost = false, acted = false, refused = false, pending = 0, timer, context, modes;
   const calls = new Map(), began = new Map(), changed = new Set(), natives = new Map();
   // Met à jour les cartes et dit si l'appel y figure, pour ne pas le répéter dans la liste des actions.
   const track = (call) => {
@@ -178,6 +179,13 @@ async function runAgent(spec, { messages, root, level, delegation, hold, signal,
       const fate = unanswered.has(id) ? 'pas exécuté, arrêt avant la réponse à la demande' : denied.has(id) ? 'refusé' : c.status === 'completed' ? 'fait' : c.status === 'failed' ? 'échoué' : 'résultat inconnu';
       return `${String(what).replace(/\s+/g, ' ').slice(0, 200)} : ${fate}`;
     });
+  // Une adresse courte dans le projet, complète en dehors.
+  const local = (file) => { const rel = path.relative(root, path.resolve(root, file)); return rel && !rel.startsWith('..') ? rel : file; };
+  // Où l'agent a regardé : l'IA suivante saura quoi rouvrir.
+  const read = () => [...new Set([...calls.values()].filter((c) => c.kind === 'read' && c.status === 'completed' && !carded(c)).flatMap((c) => {
+    const files = (c.locations || []).map((l) => l.path).concat(c.rawInput?.file_path || []).filter(Boolean);
+    return files.length ? files.map(local) : [String(c.title || '').slice(0, 200)];
+  }).filter(Boolean))].slice(-40);
   let agent;
   const stop = (error) => { agent.fail(error); P.kill(child); };
   // Le délai ne court pas pendant qu'on attend ta réponse.
@@ -193,18 +201,24 @@ async function runAgent(spec, { messages, root, level, delegation, hold, signal,
     if (WRITES.includes(call.kind)) acted = true;
     if (['edit', 'delete', 'move'].includes(call.kind)) {
       for (const l of [...(call.locations || []), ...(call.content || []).filter((c) => c.type === 'diff')]) {
-        if (l.path) changed.add(path.relative(root, l.path) || l.path);
+        if (l.path) changed.add(local(l.path));
       }
       onChange([...changed]);
     }
     // Une seconde de marge : la commande peut être annoncée juste après son départ.
-    if (call.kind === 'execute') onChange(writtenBy(call.rawInput?.command, call.rawInput?.cwd || root, began.get(update.toolCallId) - 1000));
+    if (call.kind === 'execute') {
+      const written = writtenBy(call.rawInput?.command, call.rawInput?.cwd || root, began.get(update.toolCallId) - 1000);
+      for (const file of written) changed.add(local(file));
+      onChange(written);
+    }
   };
 
   agent = connect(child, {
     onActivity: arm,
     onUpdate(u) {
       if (u._meta?.['_claude/rateLimit']) onQuota(u._meta['_claude/rateLimit']);
+      // À la réouverture, l'agent peut redire l'ancienne conversation.
+      if (!prompted) return;
       if (u.sessionUpdate === 'usage_update' && u.used) { context = { used: u.used, size: u.size }; onContext(context); }
       if (u.sessionUpdate === 'agent_message_chunk' && u.content?.text) {
         const piece = (gap && text ? '\n\n' : '') + u.content.text;
@@ -245,11 +259,20 @@ async function runAgent(spec, { messages, root, level, delegation, hold, signal,
   try {
     arm();
     await agent.call('initialize', { protocolVersion: 1, clientCapabilities: {} });
-    const session = await agent.call('session/new', { cwd: root, mcpServers: delegation?.mcpServers || [], ...(spec.meta ? { _meta: spec.meta } : {}) });
-    sessionId = session.sessionId;
+    const base = { cwd: root, mcpServers: delegation?.mcpServers || [], ...(spec.meta ? { _meta: spec.meta } : {}) };
+    let session;
+    if (resume) {
+      lost = true;
+      try { session = await agent.call('session/resume', { sessionId: resume.id, ...base }); resumed = true; lost = false; }
+      catch { /* effacée, ou refusée : une session neuve reçoit l'historique */ }
+    }
+    if (!session) session = await agent.call('session/new', base);
+    sessionId = resumed ? resume.id : session.sessionId;
+    if (!resumed) onSession(sessionId);
     const set = await spec.configure({ call: agent.call, sessionId, config: session.configOptions });
     modes = set.modes;
-    const answer = await agent.call('session/prompt', { sessionId, prompt: spec.prompt(P.transcript(messages)) });
+    prompted = true;
+    const answer = await agent.call('session/prompt', { sessionId, prompt: spec.prompt(resumed ? P.transcript(resume.messages, P.MISSED) : P.transcript(messages), resumed) });
     if (answer.stopReason === 'cancelled' && signal?.aborted) throw new P.ProviderError('cancel', 'Arrêté');
     if (answer.stopReason === 'refusal') throw new P.ProviderError('error', 'Le modèle a refusé de répondre.');
     // Codex arrête son tour dès qu'une action est refusée.
@@ -259,11 +282,13 @@ async function runAgent(spec, { messages, root, level, delegation, hold, signal,
     if (!text) text = changed.size ? 'Fait.' : 'Aucune réponse de l’agent.';
     const u = answer.usage;
     const usage = u ? { input: (u.inputTokens || 0) + (u.cachedReadTokens || 0), output: u.outputTokens || 0 } : undefined;
-    return { text, model: set.model || 'modèle par défaut', agent: true, acted, changed: [...changed], context, usage, ...(empty ? { empty } : {}), ...(halted ? { halted } : {}) };
+    return { text, model: set.model || 'modèle par défaut', agent: true, acted, changed: [...changed], context, usage, session: sessionId, resumed, report: { actions: journal(), read: read() }, ...(empty ? { empty } : {}), ...(halted ? { halted } : {}) };
   } catch (e) {
     const error = toProviderError(e);
+    // La session a reçu une question restée sans réponse, ou ne se rouvre plus : ne pas la reprendre.
+    if (prompted || lost) error.spoiled = true;
     // Après une action, pas de relais automatique : on s'arrête et on montre ce qui a changé.
-    if (acted) Object.assign(error, { acted, changed: [...changed], actions: journal(), text });
+    if (acted) Object.assign(error, { acted, changed: [...changed], actions: journal(), read: read(), text });
     throw error;
   } finally {
     clearTimeout(timer);
@@ -305,12 +330,16 @@ async function askClaudeAgent(options) {
       // Revenir à « default » demande davantage : ce n'est pas un danger.
       return { model: used, modes: [mode, 'default'] };
     },
-    prompt: (text) => [{ type: 'text', text }, ...media.map(toBlock)],
+    prompt: (text, resumed) => [{ type: 'text', text }, ...(resumed ? options.resume.media || [] : media).map(toBlock)],
   }, { ...options, level: effective });
 }
 
 // Antigravity et Codex lisent AGENTS.md eux-mêmes ; un projet qui n'a qu'un CLAUDE.md le leur transmet ici.
 const guidance = (delegation) => (delegation ? `\n\n${instruction(delegation.name)}` : '');
+
+// Ce qu'une session reprise a déjà reçu ne se répète pas.
+const opening = (rules, { delegation, resume }, text, resumed) => [resumed ? '' : rules(),
+  resumed && resume.delegated ? '' : guidance(delegation).trim(), text].filter(Boolean).join('\n\n');
 
 function preamble(root) {
   if (fs.existsSync(path.join(root, 'AGENTS.md'))) return RULES;
@@ -336,8 +365,34 @@ async function askAntigravityAgent(options) {
       await session.call('session/set_mode', { sessionId: session.sessionId, modeId: mode });
       return { model: used, modes: [mode, 'default'] };
     },
-    prompt: (text) => [{ type: 'text', text: `${preamble(root)}${guidance(options.delegation)}\n\n${text}` }],
+    prompt: (text, resumed) => [{ type: 'text', text: opening(() => preamble(root), options, text, resumed) }],
   }, { ...options, level: effective });
+}
+
+// La fenêtre de contexte d'un modèle d'Antigravity, que son mode chat ne dit pas. En agent, il l'annonce
+// au choix du modèle : aucune question n'est envoyée. Sans réponse, la taille reste inconnue.
+const windows = new Map();
+async function antigravityContextSize({ cmd, cwd, home, model, adapter, timeoutMs = 15000 }) {
+  const wanted = (model || '').replace(/-(low|medium|high|xhigh|max)$/, '');
+  if (windows.has(wanted)) return windows.get(wanted);
+  let child, timer, size, announced;
+  try {
+    fs.mkdirSync(home, { recursive: true });
+    child = adapter ? P.launch(adapter[0], adapter[1], cwd) : P.launch(cmd, ['acp', '--gemini-dir', home], cwd);
+    const agent = connect(child, { onPermission: async () => false,
+      onUpdate(u) { if (u.sessionUpdate === 'usage_update' && u.size) { size = u.size; announced?.(); } } });
+    timer = setTimeout(() => agent.fail(new Error('pas de réponse')), timeoutMs);
+    await agent.call('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    const session = await agent.call('session/new', { cwd, mcpServers: [] });
+    if (wanted) {
+      size = undefined; // celle du modèle par défaut
+      await choose({ call: agent.call, sessionId: session.sessionId, config: session.configOptions }, { model: wanted });
+    }
+    // L'annonce peut suivre la réponse de peu.
+    if (!size) await new Promise((resolve) => { announced = resolve; setTimeout(resolve, 2000); });
+    if (size) windows.set(wanted, size);
+  } catch { /* taille inconnue */ } finally { clearTimeout(timer); if (child) P.kill(child); }
+  return size;
 }
 
 // Codex : un dossier de configuration propre à l'extension. Ni règles, ni connexions personnelles ;
@@ -345,15 +400,24 @@ async function askAntigravityAgent(options) {
 function prepareCodexHome(home, root, source = path.join(os.homedir(), '.codex', 'auth.json')) {
   if (!fs.existsSync(source)) throw new P.ProviderError('auth', 'Codex : connecte-toi dans un terminal avec « codex login ».');
   fs.mkdirSync(home, { recursive: true });
+  // Plusieurs Codex partagent ce dossier : rien n'est réécrit sans raison.
   // Un lien, pas une copie : Codex le suit quand il renouvelle la connexion.
   const link = path.join(home, 'auth.json');
-  fs.rmSync(link, { force: true });
-  fs.symlinkSync(source, link);
-  const dirs = new Set();
+  let target;
+  try { target = fs.readlinkSync(link); } catch { /* absent, ou une copie */ }
+  if (target !== source) { fs.rmSync(link, { force: true }); fs.symlinkSync(source, link); }
+  const config = path.join(home, 'config.toml');
+  let before = '';
+  try { before = fs.readFileSync(config, 'utf8'); } catch { /* premier lancement */ }
+  // Les projets déjà déclarés le restent : une autre fenêtre peut y travailler. Rien d'autre n'est gardé.
+  const dirs = new Set([...before.matchAll(/^\[projects\.("(?:[^"\\]|\\.)*")\]$/gm)].flatMap((m) => { try { return [JSON.parse(m[1])]; } catch { return []; } }));
   for (const start of [path.resolve(root), fs.realpathSync(root)]) {
-    for (let dir = start; !dirs.has(dir); dir = path.dirname(dir)) dirs.add(dir);
+    for (let dir = start, last; dir !== last; last = dir, dir = path.dirname(dir)) dirs.add(dir);
   }
-  fs.writeFileSync(path.join(home, 'config.toml'), [...dirs].map((d) => `[projects.${JSON.stringify(d)}]\ntrust_level = "untrusted"\n`).join('\n'));
+  const wanted = [...dirs].map((d) => `[projects.${JSON.stringify(d)}]\ntrust_level = "untrusted"\n`).join('\n');
+  if (wanted === before) return;
+  fs.writeFileSync(`${config}.${process.pid}.tmp`, wanted);
+  fs.renameSync(`${config}.${process.pid}.tmp`, config);
 }
 
 function codexProcess({ cmd, root, home, sandboxed, adapter, authSource, delegation }) {
@@ -383,7 +447,7 @@ async function askCodexAgent(options) {
       await session.call('session/set_mode', { sessionId: session.sessionId, modeId: mode });
       return { model: used, modes: [mode] };
     },
-    prompt: (text) => [{ type: 'text', text: `${system || preamble(root)}${guidance(options.delegation)}\n\n${text}` }],
+    prompt: (text, resumed) => [{ type: 'text', text: opening(() => system || preamble(root), options, text, resumed) }],
   }, { ...options, level: effective });
 }
 
@@ -423,6 +487,31 @@ async function codexUsage({ cmd, root, home, authSource, command: fake }) {
   } finally { clearTimeout(timer); P.kill(child); }
 }
 
+// Efface pour de bon des sessions chez Claude ou Codex, sans question au modèle. Celles d'Antigravity et
+// d'Ollama sont dans le dossier de leur conversation. Renvoie celles qui n'ont pas pu l'être.
+async function eraseSessions({ provider, ids, cmd, root, home, authSource, launch }) {
+  // « session/delete » de l'adaptateur Codex ne fait qu'archiver (essayé) : son serveur, lui, supprime.
+  const codex = provider === 'codex';
+  if (codex && !launch) prepareCodexHome(home, root, authSource);
+  const node = command();
+  const child = launch ? launch() : codex ? P.launch(executableOf(cmd), ['app-server'], root, { ...node.env, CODEX_HOME: home })
+    : P.launch(node.cmd, [ADAPTER], root, { ...node.env, CLAUDE_CODE_EXECUTABLE: executableOf(cmd) });
+  const agent = connect(child, { onUpdate() {}, onPermission: async () => false });
+  const timer = setTimeout(() => agent.fail(new Error('pas de réponse')), 30000);
+  const left = [];
+  try {
+    if (codex) {
+      await agent.call('initialize', { clientInfo: { name: 'aiguilleur', title: 'Aiguilleur', version: require('../package.json').version } });
+      agent.notify('initialized');
+    } else await agent.call('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    for (const id of ids) {
+      try { await (codex ? agent.call('thread/delete', { threadId: id }) : agent.call('session/delete', { sessionId: id })); }
+      catch (e) { if (!/not found|no rollout/i.test(e.message)) left.push(id); }
+    }
+    return left;
+  } finally { clearTimeout(timer); P.kill(child); }
+}
+
 // Ollama Cloud passe par le programme de Claude Code, avec des réglages à part (ni skills ni MCP personnels).
 async function askOllamaAgent({ model, key, configDir, target, onNote = () => {}, onQuota, onContext, level, ...options }) {
   if (!key) throw new P.ProviderError('auth', 'Clé Ollama absente. Clique sur l’icône de clé en haut du chat.');
@@ -439,4 +528,4 @@ async function askOllamaAgent({ model, key, configDir, target, onNote = () => {}
   } finally { proxy.close(); }
 }
 
-module.exports = { writtenBy, askClaudeAgent, askAntigravityAgent, askCodexAgent, askOllamaAgent, listCodexModels, codexUsage, prepareCodexHome, command, instructions, restrictions, sessionOptions, ADAPTER };
+module.exports = { writtenBy, eraseSessions, antigravityContextSize, askClaudeAgent, askAntigravityAgent, askCodexAgent, askOllamaAgent, listCodexModels, codexUsage, prepareCodexHome, command, instructions, restrictions, sessionOptions, ADAPTER };
