@@ -4,6 +4,8 @@ Un assistant d'IA dans une barre à droite de l'éditeur [VSCodium](https://vsco
 
 L'IA choisie ne fait pas que répondre : dans un dossier que tu approuves, elle peut lire et modifier tes fichiers. C'est ce qu'on appelle ici un **agent**.
 
+Tu peux changer d'IA en cours de conversation sans tout réexpliquer. Une IA qui a déjà répondu se souvient de ce qu'elle a lu et fait. Une IA qui prend le relais reçoit vos échanges et un relevé du travail accompli, comme un collègue à qui l'on transmet un dossier : il connaît l'essentiel, mais doit rouvrir les documents pour en voir le détail.
+
 > **Projet personnel et jeune**, partagé tel quel. Essayé sur macOS avec VSCodium seulement ; VS Code, Windows et Linux ne sont pas testés.
 
 ## Avant de t'en servir
@@ -23,6 +25,9 @@ L'IA choisie ne fait pas que répondre : dans un dossier que tu approuves, elle 
 | git | Un outil qui garde l'historique d'un projet et permet de revenir en arrière. |
 | Dossier approuvé | Un dossier dont tu as dit à VSCodium que tu lui fais confiance. |
 | Quota | La quantité d'usage que ton abonnement permet avant une pause. |
+| Jeton | Un morceau de mot. Les IA mesurent en jetons ce qu'elles lisent et écrivent. |
+| Contexte | La mémoire de travail d'une IA : tout ce qu'elle a sous les yeux pour répondre. Sa taille est limitée et dépend du modèle. |
+| Session | Le fil de travail d'une IA dans une conversation, avec son contexte. La fermer vide cette mémoire, sans effacer la conversation. |
 
 ## Installation
 
@@ -55,6 +60,7 @@ Ce parcours utilise Claude Code. Il se fait dans un dossier vide, pour ne rien r
 6. La première fois, une fenêtre propose de télécharger le composant Claude. Accepte (voir ci-dessous).
 7. Comme ce dossier n'est pas suivi par git, l'agent demande ton accord avant d'écrire. Lis la demande, puis clique sur **Autoriser** ou **Refuser**.
 8. Ouvre `bonjour.txt` pour vérifier le résultat.
+9. Demande ensuite : `Quelle phrase as-tu écrite ?` Sous la zone de saisie, « repris » apparaît à côté du contexte : l'IA a gardé le fil.
 
 Tu peux ensuite remettre « Auto » : l'extension choisira l'IA à ta place.
 
