@@ -40,10 +40,10 @@ function childEnv() {
   return env;
 }
 
-function launch(cmd, args, cwd) {
+function launch(cmd, args, cwd, extraEnv) {
   const exe = findExecutable(cmd);
   if (!exe) throw new ProviderError('missing', `« ${cmd} » est introuvable. Installe-le ou indique son chemin complet dans les réglages.`);
-  const opt = { cwd, env: childEnv(), windowsHide: true, detached: !WIN };
+  const opt = { cwd, env: { ...childEnv(), ...extraEnv }, windowsHide: true, detached: !WIN };
   if (/\.(cmd|bat)$/i.test(exe)) {
     const q = (s) => `"${s}"`;
     return spawn([exe, ...args].map(q).join(' '), [], { ...opt, shell: true });
@@ -254,4 +254,4 @@ async function antigravityUsage(cmd, cwd) {
   return doc;
 }
 
-module.exports = { askClaude, askAntigravity, askOllama, decideTier, listOllamaModels, listAntigravityModels, parseAntigravityModels, antigravityUsage, findExecutable, ProviderError, LIMIT };
+module.exports = { askClaude, askAntigravity, askOllama, decideTier, listOllamaModels, listAntigravityModels, parseAntigravityModels, antigravityUsage, findExecutable, launch, kill, transcript, classifyError, ProviderError, LIMIT };

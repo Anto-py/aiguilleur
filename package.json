@@ -1,12 +1,12 @@
 {
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
-  "description": "Chat qui répartit les questions entre Claude Code, Antigravity et Ollama Cloud selon la difficulté et les quotas.",
+  "description": "Chat et agent qui répartit les demandes entre Claude Code, Antigravity et Ollama Cloud selon la difficulté et les quotas.",
   "version": "0.2.0",
   "publisher": "local",
   "license": "MIT",
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.106.0"
   },
   "categories": [
     "Other"
@@ -22,7 +22,7 @@
   },
   "contributes": {
     "viewsContainers": {
-      "activitybar": [
+      "secondarySidebar": [
         {
           "id": "aiguilleur",
           "title": "Aiguilleur",
@@ -312,6 +312,25 @@
           "scope": "machine",
           "description": "Modèle de décision Ollama Cloud (clef ou clef-2).",
           "order": 32
+        },
+        "aiguilleur.agent.level": {
+          "type": "string",
+          "enum": [
+            "equilibre",
+            "prudent"
+          ],
+          "enumItemLabels": [
+            "Équilibré",
+            "Prudent"
+          ],
+          "default": "equilibre",
+          "scope": "machine",
+          "order": 10,
+          "enumDescriptions": [
+            "Modifie les fichiers du projet sans demander. Demande avant les commandes qui agissent, et avant toute écriture hors du projet.",
+            "Demande aussi avant chaque modification."
+          ],
+          "description": "Ce que l’agent fait sans te demander. Aujourd’hui, seul Claude Code est un agent."
         }
       }
     }
@@ -319,5 +338,11 @@
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.120.1",
     "@agentclientprotocol/codex-acp": "2.18.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Dans un dossier non approuvé, l’agent n’agit pas : simple chat."
+    }
   }
 }

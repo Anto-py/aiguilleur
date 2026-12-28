@@ -1,6 +1,6 @@
 # Aiguilleur
 
-Un chat dans la barre latérale de VSCodium. Chaque question part vers Ollama Cloud, Antigravity ou Claude Code selon sa difficulté et tes quotas.
+Un chat dans la barre latérale droite de VSCodium (`⌥⌘B` pour l'afficher ou la masquer). Chaque question part vers Ollama Cloud, Antigravity ou Claude Code selon sa difficulté et tes quotas.
 
 ## Mise en route
 
@@ -25,6 +25,20 @@ La difficulté est jugée par **Clef**, un modèle de décision sur Ollama Cloud
 
 Un service qui a atteint sa limite est écarté jusqu'à sa remise à zéro (une heure si la date est inconnue). Sous 10 % restants, il passe en dernier. 
 
+## Agent
+
+Avec un dossier ouvert et approuvé, Claude Code agit sur ses fichiers. Les autres IA ne font que répondre.
+
+| Réglage `aiguilleur.agent.level` | Sans demander | Demandé |
+|---|---|---|
+| Équilibré (défaut) | modifier un fichier du projet, lire, commandes de lecture (`ls`) | commandes qui agissent, écriture hors du projet ou dans `.git`, `.claude`, `.vscode`, `.husky`, `.devcontainer`, web |
+| Prudent | lire, commandes de lecture | en plus, chaque modification |
+
+- Sans git, « Équilibré » se comporte comme « Prudent ».
+- Tes réglages Claude Code (règles, hooks, skills, MCP) ne sont pas chargés. Seul l'`AGENTS.md` (ou `CLAUDE.md`) à la racine du projet est transmis, sans ses imports `@`.
+- Chaque question ouvre une nouvelle session : l'agent reçoit l'historique du chat et relit les fichiers.
+- Interrompu après avoir agi, l'agent ne passe pas le relais : il montre ce qui a changé.
+
 ## Quotas
 
 - **Antigravity :** lus avec `agy usage --json` (version 1.5.22 ou plus récente).
@@ -36,4 +50,4 @@ Un service qui a atteint sa limite est écarté jusqu'à sa remise à zéro (une
 - Les jetons de Claude Code et d'Antigravity ne sont jamais lus : l'extension lance les programmes officiels.
 - La conversation, code joint compris, est envoyée au service choisi. Après une bascule, le suivant la reçoit aussi.
 - En mode Auto, le texte de chaque question passe aussi par Ollama pour la décision, même si un autre service répond. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question.
-- Les outils de Claude sont désactivés. Antigravity tourne en mode plan, avec bac à sable, dans un dossier vide.
+- Claude Code n'a d'outils qu'en agent (voir « Agent »). Antigravity tourne en mode plan, avec bac à sable, dans un dossier vide.

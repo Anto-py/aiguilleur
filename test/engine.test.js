@@ -139,3 +139,10 @@ test('le choix manuel garde le modèle prévu pour le niveau', async () => {
   const r = await run({ forced: 'claude' });
   assert.deepEqual(models(r), ['opus']);
 });
+
+test('agent interrompu après avoir agi : aucun relais automatique', async () => {
+  const r = await run({ ask: async () => { throw Object.assign(new Error('limite'), { kind: 'limit', acted: true }); } });
+  assert.equal(r.error.acted, true);
+  assert.equal(r.error.provider, 'claude');
+  assert.equal(r.error.tier, 'difficile');
+});

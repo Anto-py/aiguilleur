@@ -48,7 +48,8 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
       const r = await ask(step, trim(messages), (t) => emit({ type: 'text', text: t }));
       return { ...r, provider: step.provider, tier, reasons, notes: [...notes, ...failures], fallback };
     } catch (e) {
-      if (e.kind === 'cancel') throw e;
+      // Arrêt demandé, ou agent interrompu après avoir agi : pas de relais automatique.
+      if (e.kind === 'cancel' || e.acted) throw Object.assign(e, { provider: step.provider, tier, reasons });
       if (e.kind === 'limit') onLimit(step.provider, e.resetsAt, e.family);
       // Quota, connexion ou programme absent : inutile d'essayer ses autres modèles.
       if (['limit', 'auth', 'missing'].includes(e.kind)) out.push({ provider: step.provider, family: e.family });

@@ -52,7 +52,7 @@ const TIER = { simple: 'tâche simple', moyenne: 'tâche moyenne', difficile: 't
 
 function head(box, it) {
   const meta = el('div', 'meta');
-  meta.append(el('strong', '', NAMES[it.provider]), `${it.model ? ' · ' + it.model : ''} · ${TIER[it.tier]} (${it.reasons.join(', ')})`);
+  meta.append(el('strong', '', NAMES[it.provider]), `${it.model ? ' · ' + it.model : ''}${it.agent ? ' · agent' : ' · chat, sans action'} · ${TIER[it.tier]} (${it.reasons.join(', ')})`);
   box.append(meta);
   const notes = [...(it.notes || [])];
   if (it.fallback) notes.push('Tâche difficile traitée par un service de repli : relis avec attention.');
@@ -61,12 +61,15 @@ function head(box, it) {
 function add(it) {
   log.querySelector('.empty')?.remove();
   if (it.role === 'user') { const u = el('div', 'user', it.text); if (it.file) u.append(el('small', '', 'Joint : ' + it.file.name)); log.append(u); return; }
-  const b = el('div', 'bot'); head(b, it); b.append(markdown(it.text)); log.append(b);
+  const b = el('div', 'bot'); head(b, it); b.append(markdown(it.text));
+  if (it.changed?.length) b.append(el('div', 'changed', 'Fichiers modifiés : ' + it.changed.join(', ')));
+  if (it.acted) b.dataset.acted = '1';
+  log.append(b);
 }
 function retryButton() {
   log.querySelectorAll('.retry').forEach((b) => b.remove());
   const last = log.lastElementChild;
-  if (busy || !last?.classList.contains('bot')) return;
+  if (busy || !last?.classList.contains('bot') || last.dataset.acted) return;
   const b = el('button', 'ghost retry', 'Relancer avec plus fort'); b.type = 'button';
   b.onclick = () => vs.postMessage({ type: 'retry' });
   last.append(b);
@@ -99,6 +102,60 @@ function quota(st, services) {
     d.append(el('b', '', NAMES[p]), m, el('span', '', label)); q.append(d);
   }
 }
+// La réponse en cours : le texte, puis les actions et les demandes, qui ne sont pas réécrites.
+function start(intro, first) {
+  live?.box.remove();
+  const box = el('div', 'bot'), body = el('div', first?.cls || '', first?.text), actions = el('div', 'actions');
+  if (intro) head(box, intro);
+  box.append(body, actions); log.append(box);
+  live = { box, body, actions, lines: new Map(), text: '' };
+}
+const ICONS = { edit: '✎', execute: '$', delete: '✕', move: '→', read: '○', search: '○', fetch: '↗' };
+function tool(t) {
+  let line = live.lines.get(t.id);
+  if (!line) { line = el('div', 'tool'); live.lines.set(t.id, line); live.actions.append(line); }
+  line.textContent = `${ICONS[t.kind] || '•'} ${t.title || ''}${t.status === 'failed' ? ' (refusé ou échoué)' : ''}`;
+}
+const ASK = { execute: 'lancer une commande', edit: 'modifier un fichier', delete: 'supprimer', move: 'déplacer', fetch: 'aller sur le web', read: 'lire' };
+function permission(m) {
+  if (!live) start();
+  const card = el('div', 'ask');
+  card.append(el('strong', '', `Claude Code demande à ${ASK[m.kind] || 'utiliser un outil'}`));
+  if (m.command) card.append(el('pre', '', m.command));
+  else {
+    if (m.title) card.append(el('div', '', m.title));
+    for (const f of m.files) card.append(el('div', f.outside ? 'outside' : '', f.outside ? `⚠ Hors du projet ou dossier sensible : ${f.path}` : f.path));
+    if (m.preview) card.append(el('pre', '', m.preview));
+    if (m.other) card.append(el('pre', '', m.other));
+  }
+  const bar = el('div', 'bar');
+  for (const [text, ok, cls] of [['Refuser', false, 'ghost'], ['Autoriser', true, '']]) {
+    const b = el('button', cls, text); b.type = 'button';
+    b.onclick = () => { vs.postMessage({ type: 'permission-answer', id: m.id, ok }); bar.replaceChildren(el('span', '', ok ? 'Autorisé' : 'Refusé')); };
+    bar.append(b);
+  }
+  card.append(bar); live.actions.append(card); bottom();
+}
+// Toujours visible : on doit savoir avant d'envoyer si l'IA peut agir.
+const AGENT = {
+  active: (f) => `Agent actif dans « ${f} » : Claude Code seulement. Les autres IA répondent sans rien toucher.`,
+  untrusted: (f) => `Agent inactif : « ${f} » n’est pas un dossier approuvé. Simple chat.`,
+  nofolder: () => 'Agent inactif : aucun dossier ouvert. Simple chat.',
+  disabled: () => 'Agent inactif : Claude Code est désactivé. Simple chat.',
+};
+function agentLine(a) {
+  const line = $('agent');
+  line.className = a.state === 'active' ? 'on' : 'off';
+  line.replaceChildren(AGENT[a.state](a.folder));
+  if (a.state !== 'untrusted') return;
+  const b = el('button', 'ghost', 'Approuver ce dossier'); b.type = 'button';
+  b.onclick = () => vs.postMessage({ type: 'trust' });
+  line.append(b);
+}
+function intro() {
+  const p = log.querySelector('.empty');
+  if (p) p.textContent = 'Chaque question part vers le service adapté à sa difficulté et à tes quotas.';
+}
 function setBusy(v) { busy = v; $('send').textContent = v ? 'Arrêter' : 'Envoyer'; retryButton(); }
 
 $('form').onsubmit = (e) => {
@@ -118,18 +175,18 @@ function draw() { pending = 0; if (!live) return; const n = near(); live.body.re
 addEventListener('message', ({ data: m }) => {
   if (m.type === 'load') {
     log.textContent = ''; live = null; m.items.forEach(add);
-    if (!m.items.length) log.append(el('p', 'empty', 'Chaque question part vers le service adapté à sa difficulté et à tes quotas. Rien n’est modifié dans tes fichiers.'));
+    if (!m.items.length) { log.append(el('p', 'empty')); intro(); }
     if (m.busy !== undefined) setBusy(m.busy); retryButton(); bottom();
   } else if (m.type === 'busy') setBusy(m.busy);
-  else if (m.type === 'start') {
-    live?.box.remove();
-    const box = el('div', 'bot'); head(box, m); const body = el('div', '', 'Réflexion…'); box.append(body); log.append(box); live = { box, body, text: '' }; bottom();
-  } else if (m.type === 'deciding') {
-    const box = el('div', 'bot'), body = el('div', 'meta', 'Évaluation de la difficulté…'); box.append(body); log.append(box); live = { box, body, text: '' }; bottom();
-  } else if (m.type === 'text' && live) { live.text += m.text; pending = pending || requestAnimationFrame(draw); }
+  else if (m.type === 'start') { start(m, { text: 'Réflexion…' }); bottom(); }
+  else if (m.type === 'deciding') { start(undefined, { cls: 'meta', text: 'Évaluation de la difficulté…' }); bottom(); }
+  else if (m.type === 'tool' && live) { const n = near(); tool(m); if (n) bottom(); }
+  else if (m.type === 'permission') permission(m);
+  else if (m.type === 'agent-note' && live) live.actions.append(el('div', 'note', m.text));
+  else if (m.type === 'text' && live) { live.text += m.text; pending = pending || requestAnimationFrame(draw); }
   else if (m.type === 'done') { live?.box.remove(); live = null; const n = near(); add(m.item); retryButton(); if (n) bottom(); }
   else if (m.type === 'error') { live?.box.remove(); live = null; log.append(el('div', 'error', m.text)); if (m.restore && !input.value) { input.value = m.restore.text; setFile(m.restore.file); } bottom(); }
   else if (m.type === 'attached') { if (m.error) { log.append(el('div', 'error', m.error)); bottom(); } else setFile(m); }
-  else if (m.type === 'quota') { choices(m.services); quota(m.status, m.services); }
+  else if (m.type === 'quota') { choices(m.services); quota(m.status, m.services); agentLine(m.agent); }
 });
 vs.postMessage({ type: 'ready' });

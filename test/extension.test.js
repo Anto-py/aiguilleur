@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('module');
 
-const settings = {}, commands = {}, picks = [], menus = [];
+const settings = {}, commands = {}, picks = [], menus = [], executed = [];
 let provider;
 const vscode = {
   workspace: {
@@ -17,7 +17,7 @@ const vscode = {
     // Répond avec le prochain choix prévu ; undefined vaut Échap.
     showQuickPick: async (items) => { menus.push(items); const want = picks.shift(); return items.find((i) => (i.label || i) === want); },
   },
-  commands: { registerCommand: (id, fn) => { commands[id] = fn; return {}; } },
+  commands: { registerCommand: (id, fn) => { commands[id] = fn; return {}; }, executeCommand: async (id) => { executed.push(id); } },
   ConfigurationTarget: { Global: 1 },
   Uri: { file: (f) => f },
 };
@@ -113,4 +113,83 @@ test('composer puis Échap ne change rien', async () => {
 
 test('la liste de « agy models » est lue, sans sa ligne d’attente', () => {
   assert.deepEqual(P.parseAntigravityModels('Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\n'), ['gemini-4-neon-high']);
+});
+
+const A = require('../src/agent');
+const FOLDER = { uri: { scheme: 'file', fsPath: '/projet' } };
+
+async function agentChat(behaviour, changes = {}) {
+  vscode.workspace.workspaceFolders = [FOLDER];
+  A.askClaudeAgent = behaviour;
+  return chat({ 'order.difficile': ['claude:opus', 'antigravity'], ...changes });
+}
+const soon = () => new Promise((r) => setImmediate(r));
+
+test.afterEach(() => { delete vscode.workspace.workspaceFolders; delete vscode.workspace.isTrusted; });
+
+test('avec un dossier approuvé, Claude agit en agent ; la demande passe par le chat', async () => {
+  let answer;
+  const c = await agentChat(async (o) => {
+    answer = await o.onPermission({ kind: 'execute', title: 'rm x', rawInput: { command: 'rm x' } });
+    return { text: 'fini', model: 'opus', agent: true, acted: false, changed: [] };
+  }, { 'agent.level': 'prudent' });
+  const running = c.ask();
+  let request;
+  while (!(request = c.posted.find((m) => m.type === 'permission'))) await soon();
+  assert.equal(request.command, 'rm x');
+  await provider.onMessage({ type: 'permission-answer', id: request.id, ok: true });
+  await running;
+  assert.equal(answer, true);
+  assert.ok(!c.calls.includes('claude'), 'le chat simple ne doit pas être appelé');
+});
+
+test('Arrêter refuse la demande en attente', async () => {
+  let answer;
+  const c = await agentChat(async (o) => {
+    answer = await o.onPermission({ kind: 'execute', rawInput: { command: 'rm x' } });
+    throw Object.assign(new Error('Arrêté'), { kind: 'cancel' });
+  });
+  const running = c.ask();
+  while (!c.posted.some((m) => m.type === 'permission')) await soon();
+  await provider.onMessage({ type: 'stop' });
+  await running;
+  assert.equal(answer, false);
+});
+
+test('sans dossier approuvé : simple chat', async () => {
+  const c = await agentChat(async () => { throw new Error('ne doit pas être appelé'); });
+  vscode.workspace.isTrusted = false;
+  await c.ask();
+  assert.ok(c.calls.includes('claude'));
+});
+
+test('interrompu après des modifications : la question reste, avec les fichiers, sans relance', async () => {
+  const c = await agentChat(async () => { throw Object.assign(new Error('panne'), { kind: 'error', acted: true, changed: ['a.txt'] }); });
+  await c.ask();
+  const items = c.posted.filter((m) => m.type === 'load').at(-1).items;
+  assert.equal(items.length, 2);
+  assert.deepEqual(items[1].changed, ['a.txt']);
+  assert.ok(!c.calls.includes('antigravity'));
+  const before = c.posted.length;
+  await provider.onMessage({ type: 'retry' });
+  assert.equal(c.posted.length, before);
+});
+
+test('le chat dit si l’agent est actif, et sinon pourquoi', async () => {
+  const state = async (changes, setup) => {
+    const c = await chat(changes); setup?.(); c.posted.length = 0;
+    await commands['aiguilleur.refresh']();
+    return c.posted.find((m) => m.type === 'quota').agent;
+  };
+  assert.deepEqual(await state({}), { state: 'nofolder' });
+  const open = () => { vscode.workspace.workspaceFolders = [FOLDER]; };
+  assert.deepEqual(await state({}, open), { state: 'active', folder: 'projet' });
+  assert.deepEqual(await state({ 'claude.enabled': false }, open), { state: 'disabled' });
+  assert.deepEqual(await state({}, () => { open(); vscode.workspace.isTrusted = false; }), { state: 'untrusted', folder: 'projet' });
+});
+
+test('« Approuver ce dossier » ouvre la gestion de la confiance de l’éditeur', async () => {
+  await chat({});
+  await provider.onMessage({ type: 'trust' });
+  assert.deepEqual(executed.slice(-1), ['workbench.trust.manage']);
 });
