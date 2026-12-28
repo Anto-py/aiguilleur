@@ -1,6 +1,9 @@
 'use strict';
 // La chaîne complète : un faux agent principal lance le vrai serveur « deleguer » et l'appelle.
 const test = require('node:test');
+const path = require('node:path');
+const os = require('node:os');
+const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const { spawn } = require('child_process');
 const Module = require('module');
@@ -54,7 +57,7 @@ async function chat({ agents, changes = {}, question = 'question', forced }) {
   const none = async () => { throw new Error('non prévu'); };
   Object.assign(A, { askClaudeAgent: none, askCodexAgent: none, askAntigravityAgent: none, askOllamaAgent: none, codexUsage: async () => {}, ...agents });
   const state = () => { const d = {}; return { get: (k) => d[k], update: async (k, v) => { d[k] = v; } }; };
-  await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: '/x' }, extensionUri: '/ext', secrets: { get: async () => 'clé' } });
+  await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: fs.mkdtempSync(path.join(os.tmpdir(), 'aiguilleur-')) }, extensionUri: '/ext', secrets: { get: async () => 'clé' } });
   const posted = [];
   provider.view = { webview: { postMessage: (m) => posted.push(structuredClone(m)) } };
   await provider.onMessage({ type: 'ask', text: question, forced });

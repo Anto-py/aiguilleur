@@ -2,7 +2,7 @@
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
   "description": "Agent qui répartit les demandes entre Claude Code, Antigravity, Codex et Ollama Cloud selon la difficulté et les quotas.",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "publisher": "local",
   "author": "Antonin Bareau (https://antoninbareau.eu)",
   "repository": {
@@ -69,6 +69,11 @@
         "icon": "$(add)"
       },
       {
+        "command": "aiguilleur.history",
+        "title": "Aiguilleur : Conversations précédentes",
+        "icon": "$(history)"
+      },
+      {
         "command": "aiguilleur.composeOrder",
         "title": "Aiguilleur : Composer l’ordre des modèles"
       },
@@ -83,6 +88,11 @@
           "command": "aiguilleur.newChat",
           "when": "view == aiguilleur.chat",
           "group": "navigation@1"
+        },
+        {
+          "command": "aiguilleur.history",
+          "when": "view == aiguilleur.chat",
+          "group": "navigation@1.5"
         },
         {
           "command": "aiguilleur.refresh",

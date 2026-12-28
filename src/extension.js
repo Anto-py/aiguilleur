@@ -12,6 +12,7 @@ const { Quota } = require('./quota');
 const { answer, NAMES } = require('./engine');
 const { USABLE, TIERS, excluded } = require('./router');
 const { ComposeEditor } = require('./compose');
+const { History, pickConversation, newId } = require('./history');
 
 const KEY = 'aiguilleur.ollamaKey';
 const EFFORTS = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -73,14 +74,37 @@ class Chat {
   constructor(ctx) {
     this.ctx = ctx;
     this.quota = new Quota(ctx.globalState);
-    this.items = ctx.workspaceState.get('chat') || [];
     this.store = ctx.globalStorageUri.fsPath;
     this.cwd = path.join(this.store, 'vide');
     this.asks = new Map();
     this.askId = 0;
     this.subId = 0;
-    this.pieces = path.join((ctx.storageUri || ctx.globalStorageUri).fsPath, 'pieces');
+    const data = (ctx.storageUri || ctx.globalStorageUri).fsPath;
+    this.pieces = path.join(data, 'pieces');
     this.pending = []; // pièces jointes à la prochaine question
+    this.history = new History(path.join(data, 'conversations'));
+    this.restore();
+  }
+  // La conversation ouverte la dernière fois. Jusqu'à la 0.7.2, la seule gardée était dans l'état de l'éditeur.
+  restore() {
+    const id = this.ctx.workspaceState.get('conversation');
+    const found = id && this.history.read(id);
+    this.id = found ? id : newId();
+    this.items = found ? found.items : [];
+    const old = this.ctx.workspaceState.get('chat');
+    if (!old?.length || found) return;
+    this.items = old;
+    if (this.save()) this.ctx.workspaceState.update('chat', undefined);
+  }
+  save() {
+    try {
+      this.history.save(this.id, this.items);
+      this.ctx.workspaceState.update('conversation', this.id);
+      return true;
+    } catch (e) {
+      this.post({ type: 'error', text: `Conversation non enregistrée : ${e.message}` });
+      return false;
+    }
   }
   postPending() { this.post({ type: 'pending', files: this.pending.map(({ id, name, kind }) => ({ id, name, kind })) }); }
   addPiece(make) {
@@ -125,6 +149,7 @@ class Chat {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="${uri('chat.css')}"></head><body>
 <div id="quota" aria-label="Quotas"></div><main id="log" aria-live="polite"></main>
+<div id="busy" hidden><span class="rail" aria-hidden="true"><svg viewBox="0 0 34 14" width="34" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2 10h30M10 10c6 0 6-6 12-6h10"/></svg><i></i><i></i></span><span id="busy-text" role="status"></span><span id="busy-time"></span></div>
 <form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser un fichier)" aria-label="Question"></textarea>
 <div class="bar"><select id="who" aria-label="Service" title="IA qui répond"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
 <button type="button" id="order" class="ghost icon" title="Composer l’ordre des modèles" aria-label="Composer l’ordre des modèles"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h7M2.5 12h4.5"/><path d="M12.5 7.5v5M10.7 10.7 12.5 12.5l1.8-1.8"/></svg></button>
@@ -196,7 +221,9 @@ class Chat {
     await this.run({ forced });
   }
 
-  async run({ forced, minTier }) {
+  // La promesse est gardée : on attend la fin de la réponse avant de changer de conversation.
+  run(options) { return (this.running = this.execute(options)); }
+  async execute({ forced, minTier }) {
     const c = cfg();
     const abort = (this.abort = new AbortController());
     abort.signal.addEventListener('abort', () => this.denyAll(), { once: true });
@@ -262,7 +289,7 @@ class Chat {
       this.abort = undefined;
       this.turn = undefined;
       this.post({ type: 'busy', busy: false });
-      await this.ctx.workspaceState.update('chat', this.items.slice(-60));
+      this.save();
       this.sendQuota();
       this.refresh();
     }
@@ -408,12 +435,39 @@ class Chat {
     const c = cfg();
     this.post({ type: 'quota', status: this.quota.status(c), services: USABLE.filter((p) => c.enabled[p]), agent: agentState(c), settings: { effort: c.effort || 'auto', level: c.level } });
   }
-  newChat() {
+  show(id, items) {
+    this.id = id; this.items = items;
+    this.ctx.workspaceState.update('conversation', id);
+    this.post({ type: 'load', items });
+  }
+  async newChat() {
     this.abort?.abort(); this.denyAll();
-    F.discard([...this.items.flatMap(F.piecesOf), ...this.pending], this.pieces);
-    this.items = []; this.pending = [];
-    this.ctx.workspaceState.update('chat', []);
-    this.post({ type: 'load', items: [] }); this.postPending();
+    // La réponse arrêtée s'enregistre dans son ancienne conversation, pas dans la nouvelle.
+    await this.running?.catch(() => {});
+    F.discard(this.pending, this.pieces);
+    this.pending = [];
+    this.show(newId(), []);
+    this.postPending();
+  }
+  // Reprendre ne coûte rien : l'historique repart avec la prochaine question, quelle que soit l'IA.
+  open(id) {
+    if (this.abort) return;
+    const found = this.history.read(id);
+    if (!found) return this.post({ type: 'error', text: 'Cette conversation est illisible.' });
+    this.show(id, found.items);
+    vscode.commands.executeCommand('aiguilleur.chat.focus');
+  }
+  forget(id) {
+    if (this.abort) return;
+    const items = id === this.id ? this.items : this.history.read(id)?.items || [];
+    F.discard(items.flatMap(F.piecesOf), this.pieces);
+    this.history.remove(id);
+    if (id === this.id) this.show(newId(), []);
+  }
+  openHistory() {
+    if (this.abort) return vscode.window.showInformationMessage('Aiguilleur : attends la fin de la réponse, ou arrête-la, avant de changer de conversation.');
+    return pickConversation({ vscode, history: this.history, current: () => this.id,
+      open: (id) => this.open(id), remove: (id) => this.forget(id) });
   }
 }
 
@@ -439,6 +493,7 @@ async function activate(ctx) {
   }
   reg('aiguilleur.composeOrder', () => compose.open());
   reg('aiguilleur.newChat', () => chat.newChat());
+  reg('aiguilleur.history', () => chat.openHistory());
   // Clic droit dans l'explorateur : VSCodium passe le fichier cliqué, puis toute la sélection.
   reg('aiguilleur.attachFile', async (uri, selected) => {
     const uris = selected?.length ? selected : uri ? [uri] : [vscode.window.activeTextEditor?.document.uri];

@@ -116,7 +116,16 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 | Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter). |
 | Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. Il signale les anciens messages non renvoyés (au-delà de 60 000 caractères). Taille totale inconnue pour Antigravity. Détail en jetons au survol. |
 
+Pendant une réponse, une ligne au-dessus de la saisie montre l'activité (réfléchit, écrit, agit, sous-agents au travail, accord attendu) et le temps écoulé. L'animation s'arrête quand un accord est attendu, et reste fixe si les animations sont réduites.
+
 En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inconnu) ; le survol donne le détail et l'heure de remise à zéro.
+
+## Conversations
+
+- Le bouton horloge, en haut du panneau, liste les conversations du dossier ouvert, la plus récente d'abord. Tape pour chercher dans les titres (la première question), Entrée pour reprendre.
+- Reprendre renvoie l'historique à l'IA avec ta prochaine question, même si ce n'est pas la même IA. L'agent ne sait pas ce qui a changé dans les fichiers depuis.
+- « Nouvelle conversation » garde l'ancienne. La corbeille de la liste supprime, après confirmation, la conversation et les copies de ses pièces jointes. Rien n'est effacé automatiquement.
+- Impossible de changer de conversation pendant une réponse.
 
 ## Pièces jointes
 
@@ -135,6 +144,7 @@ En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inc
 ## Confidentialité
 
 - Les jetons de Claude Code, d'Antigravity et de Codex ne sont jamais lus : l'extension lance les programmes officiels. Codex reçoit un lien vers ton fichier de connexion.
+- Les conversations et les copies des pièces jointes restent **en clair** sur ton disque, dans le stockage de l'extension, jusqu'à ce que tu les supprimes.
 - La clé Ollama n'entre pas dans l'environnement de l'agent : un relais local l'ajoute aux requêtes.
 - La conversation, code joint compris, est envoyée au service choisi. Après une bascule, le suivant la reçoit aussi.
 - En mode Auto, le texte de chaque question passe aussi par Ollama pour la décision, même si un autre service répond. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question.

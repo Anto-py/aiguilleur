@@ -55,3 +55,15 @@ body.drag{outline:2px dashed var(--vscode-focusBorder);outline-offset:-4px}
 .sub-now{grid-column:2/4;color:var(--vscode-descriptionForeground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sub.waiting .sub-now{color:var(--vscode-editorWarning-foreground)}.sub.failed .sub-now{color:var(--vscode-errorForeground);white-space:normal}
 .sub-field{margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+#busy{display:flex;align-items:center;gap:8px;padding:3px 12px;font-size:11px;color:var(--vscode-descriptionForeground)}
+#busy-time{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+.rail{position:relative;flex:none;width:34px;height:14px}.rail svg{display:block;opacity:.45}
+.rail i{position:absolute;top:0;left:0;width:6px;height:6px;border-radius:50%;background:var(--vscode-charts-blue);offset-rotate:0deg;opacity:0;animation:train 2.4s ease-in-out infinite}
+.rail i:first-of-type{offset-path:path("M2 10H32")}
+.rail i:last-of-type{offset-path:path("M2 10H10C16 10 16 4 22 4H32");animation-delay:1.2s}
+@keyframes train{0%{offset-distance:0%;opacity:0}6%,42%{opacity:1}50%,100%{offset-distance:100%;opacity:0}}
+/* Arrêté à l'aiguillage : en attente d'un accord, ou animations réduites. */
+#busy.waiting .rail i:first-of-type,body.vscode-reduce-motion .rail i:first-of-type{animation:none;opacity:1;offset-distance:28%}
+#busy.waiting .rail i:first-of-type{background:var(--vscode-charts-orange)}#busy.waiting{color:var(--vscode-editorWarning-foreground)}
+#busy.waiting .rail i:last-of-type,body.vscode-reduce-motion .rail i:last-of-type{animation:none;opacity:0}
+@media (prefers-reduced-motion:reduce){.rail i:first-of-type{animation:none;opacity:1;offset-distance:28%}.rail i:last-of-type{animation:none;opacity:0}}

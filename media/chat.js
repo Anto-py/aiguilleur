@@ -196,10 +196,10 @@ function permission(m) {
   const bar = el('div', 'bar');
   for (const [text, ok, cls] of [['Refuser', false, 'ghost'], ['Autoriser', true, '']]) {
     const b = el('button', cls, text); b.type = 'button';
-    b.onclick = () => { vs.postMessage({ type: 'permission-answer', id: m.id, ok }); bar.replaceChildren(el('span', '', ok ? 'Autorisé' : 'Refusé')); };
+    b.onclick = () => { vs.postMessage({ type: 'permission-answer', id: m.id, ok }); bar.replaceChildren(el('span', '', ok ? 'Autorisé' : 'Refusé')); waiting.delete(m.id); activity(); };
     bar.append(b);
   }
-  card.append(bar); live.actions.append(card); bottom();
+  card.append(bar); live.actions.append(card); waiting.add(m.id); activity(); bottom();
 }
 // Toujours visible : on doit savoir avant d'envoyer si l'IA peut agir.
 const AGENT = {
@@ -222,7 +222,25 @@ function intro() {
   const p = log.querySelector('.empty');
   if (p) p.textContent = 'Chaque question part vers le service adapté à sa difficulté et à tes quotas.';
 }
+// La ligne d'activité, au-dessus de la saisie : visible tant que la réponse n'est pas finie.
+let timer, since, worker, doing;
+const waiting = new Set(); // les demandes d'accord sans réponse
+function activity(text) {
+  if (text) doing = text;
+  const line = waiting.size ? 'En attente de ton accord' : doing;
+  $('busy').classList.toggle('waiting', !!waiting.size);
+  // Réécrire le même texte le ferait relire par un lecteur d'écran.
+  if ($('busy-text').textContent !== line) $('busy-text').textContent = line;
+}
+const elapsed = () => {
+  const s = Math.floor((Date.now() - since) / 1000);
+  $('busy-time').textContent = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}`;
+};
+const does = (verb) => activity(`${worker || 'L’agent'} ${verb}…`);
 function setBusy(v) {
+  if (v && !busy) { waiting.clear(); worker = undefined; since = Date.now(); elapsed(); activity('Préparation…'); timer = setInterval(elapsed, 1000); }
+  if (!v) clearInterval(timer);
+  $('busy').hidden = !v;
   busy = v;
   const send = $('send'); send.textContent = v ? '■' : '↑'; send.title = v ? 'Arrêter' : 'Envoyer'; send.setAttribute('aria-label', send.title);
   retryButton();
@@ -285,13 +303,18 @@ addEventListener('message', ({ data: m }) => {
     if (!m.items.length) { log.append(el('p', 'empty')); intro(); }
     if (m.busy !== undefined) setBusy(m.busy); retryButton(); bottom();
   } else if (m.type === 'busy') { if (m.busy) subs.clear(); setBusy(m.busy); }
-  else if (m.type === 'sub') { if (!live) start(); const n = near(); subs.set(m.sub.id, m.sub); drawSubs(); if (n) bottom(); }
-  else if (m.type === 'start') { start(m, { text: 'Réflexion…' }); bottom(); }
-  else if (m.type === 'deciding') { start(undefined, { cls: 'meta', text: 'Évaluation de la difficulté…' }); bottom(); }
-  else if (m.type === 'tool' && live) { const n = near(); tool(m); if (n) bottom(); }
+  else if (m.type === 'sub') {
+    if (!live) start();
+    const n = near(); subs.set(m.sub.id, m.sub); drawSubs(); if (n) bottom();
+    const running = [...subs.values()].filter((s) => s.state === 'running').length;
+    if (running) activity(`${running} sous-agent${running > 1 ? 's' : ''} au travail…`); else does('réfléchit');
+  }
+  else if (m.type === 'start') { worker = BRIEF[m.provider]; does('réfléchit'); start(m); bottom(); }
+  else if (m.type === 'deciding') { activity('Choix de l’IA…'); start(); bottom(); }
+  else if (m.type === 'tool' && live) { const n = near(); tool(m); if (!m.hidden) does(['completed', 'failed'].includes(m.status) ? 'réfléchit' : 'agit'); if (n) bottom(); }
   else if (m.type === 'permission') permission(m);
   else if (m.type === 'agent-note' && live) live.actions.append(el('div', 'note', m.text));
-  else if (m.type === 'text' && live) { live.text += m.text; pending = pending || requestAnimationFrame(draw); }
+  else if (m.type === 'text' && live) { live.text += m.text; does('écrit'); pending = pending || requestAnimationFrame(draw); }
   else if (m.type === 'done') { live?.box.remove(); live = null; subs.clear(); const n = near(); add(m.item); contextMeter(m.item.context, m.item.dropped); retryButton(); if (n) bottom(); }
   else if (m.type === 'error') { live?.box.remove(); live = null; subs.clear(); log.append(el('div', 'error', m.text)); if (m.restore && !input.value) { input.value = m.restore.text; grow(); } bottom(); }
   else if (m.type === 'pending') chips(m.files);

@@ -1,6 +1,9 @@
 'use strict';
 // Charge l'extension avec un faux VSCodium et de faux services, pour compter les appels réels.
 const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const assert = require('node:assert/strict');
 const Module = require('module');
 
@@ -70,7 +73,7 @@ async function chat(changes, fail = []) {
   const state = () => { const d = {}; return { get: (k) => d[k], update: async (k, v) => { d[k] = v; } }; };
   // Aucun agent réel : chacun est remplacé, sauf celui que le test fournit.
   Object.assign(A, { askCodexAgent: fake('codex'), askAntigravityAgent: fake('antigravity'), askOllamaAgent: fake('ollama'), listCodexModels: async () => [{ id: 'codex-1' }] });
-  await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: '/x' }, extensionUri: '/ext', secrets: { get: async () => 'clé' } });
+  await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: fs.mkdtempSync(path.join(os.tmpdir(), 'aiguilleur-')) }, extensionUri: '/ext', secrets: { get: async () => 'clé' } });
   const posted = [];
   provider.view = { webview: { postMessage: (m) => posted.push(m) } };
   return { calls, asked, posted, ask: (forced) => provider.onMessage({ type: 'ask', text: 'question', forced }) };
@@ -242,7 +245,6 @@ test('le panneau enregistre réflexion et permissions, et rien d’autre', async
 });
 
 test('une pièce déposée part avec la question ; après un échec, elle revient', async () => {
-  const fs = require('fs'), os = require('os'), path = require('path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-ext-'));
   fs.writeFileSync(path.join(dir, 'note.txt'), 'contenu-joint');
   const c = await chat({ 'order.difficile': ['claude'] }, ['claude']);
@@ -328,4 +330,49 @@ test('continuer ne fait rien après une réponse normale', async () => {
   c.posted.length = 0;
   await provider.onMessage({ type: 'continue', forced: '' });
   assert.deepEqual(c.posted, []);
+});
+
+test('nouvelle conversation garde l’ancienne, qu’on peut reprendre avec son historique', async () => {
+  const c = await chat({ 'order.difficile': ['antigravity'] });
+  await c.ask();
+  const first = provider.id;
+  await commands['aiguilleur.newChat']();
+  assert.deepEqual(provider.items, []);
+  assert.deepEqual(provider.history.list().map((x) => x.id), [first]);
+  provider.open(first);
+  assert.equal(provider.items.length, 2);
+  assert.equal(c.posted.filter((m) => m.type === 'load').at(-1).items.length, 2);
+  await c.ask();
+  assert.equal(provider.history.read(first).items.length, 4);
+  provider.forget(first);
+  assert.deepEqual(provider.history.list(), []);
+  assert.deepEqual(provider.items, []);
+});
+
+test('nouvelle conversation pendant une réponse : la réponse arrêtée reste dans l’ancienne', async () => {
+  await chat({ 'order.difficile': ['claude'] });
+  let started;
+  const running = new Promise((r) => { started = r; });
+  A.askClaudeAgent = P.askClaude = ({ signal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(Object.assign(new Error('arrêt'), { kind: 'cancel', acted: true, changed: ['a.txt'] })));
+    started();
+  });
+  const asked = provider.onMessage({ type: 'ask', text: 'longue tâche' });
+  await running;
+  const old = provider.id;
+  await commands['aiguilleur.newChat']();
+  await asked;
+  assert.deepEqual(provider.items, []);
+  assert.equal(provider.history.read(old).items.at(-1).interrupted, true);
+});
+
+test('la conversation d’avant la 0.8.0 est reprise dans l’historique', async () => {
+  const d = { chat: [{ role: 'user', text: 'ancienne' }] };
+  await activate({ subscriptions: [], extensionUri: '/ext', secrets: { get: async () => 'clé' },
+    globalState: { get: () => undefined, update: async () => {} },
+    workspaceState: { get: (k) => d[k], update: async (k, v) => { d[k] = v; } },
+    globalStorageUri: { fsPath: fs.mkdtempSync(path.join(os.tmpdir(), 'aiguilleur-')) } });
+  assert.equal(d.chat, undefined);
+  assert.deepEqual(provider.history.list().map((x) => x.title), ['ancienne']);
+  assert.equal(d.conversation, provider.id);
 });
