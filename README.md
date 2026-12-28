@@ -113,10 +113,14 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 |---|---|
 | Réflexion | Niveau demandé au modèle, qui l'emporte sur l'ordre des modèles. « Auto » suit le niveau écrit dans l'ordre, sinon le réglage de chaque service. Sinon, le niveau le plus proche que le modèle propose. |
 | Permissions | Équilibré, prudent ou libre (voir « Agent »). |
-| Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter). |
+| Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter ; Entrée met alors le message en attente). |
 | Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. Il signale les anciens messages non renvoyés (au-delà de 60 000 caractères). Taille totale inconnue pour Antigravity. Détail en jetons au survol. |
 
 Pendant une réponse, une ligne au-dessus de la saisie montre l'activité (réfléchit, écrit, agit, sous-agents au travail, accord attendu) et le temps écoulé. L'animation s'arrête quand un accord est attendu, et reste fixe si les animations sont réduites.
+
+Tu peux écrire pendant une réponse : **Entrée** met le message en attente, et il part quand la réponse est finie, avec ses pièces jointes et l'IA choisie. « Arrêter » le fait partir aussitôt ; la question arrêtée reste dans la conversation. Après une panne (quota, connexion), rien ne part : le message revient dans le champ de saisie. « Reprendre » le retire de la file.
+
+Les actions de l'agent (commandes, fichiers lus) défilent dans une fenêtre de quatre lignes. Les demandes d'accord restent en dehors.
 
 En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inconnu) ; le survol donne le détail et l'heure de remise à zéro.
 

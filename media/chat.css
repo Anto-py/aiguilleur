@@ -38,6 +38,13 @@ select{color:var(--vscode-dropdown-foreground);background:var(--vscode-dropdown-
 button:disabled,select:disabled{opacity:.5;cursor:default}
 body.drag{outline:2px dashed var(--vscode-focusBorder);outline-offset:-4px}
 .tool{font:11px var(--vscode-editor-font-family);color:var(--vscode-descriptionForeground);white-space:pre-wrap;overflow-wrap:anywhere}
+.tools{font-size:11px;line-height:1.5;max-height:calc(6em + 8px);overflow-y:auto;padding:3px 6px;margin:4px 0;border:1px solid var(--vscode-panel-border);border-radius:3px}
+.tools .tool{line-height:inherit}
+#queue{max-height:25vh;overflow-y:auto;padding:4px 12px;border-top:1px solid var(--vscode-panel-border)}
+.queued{display:flex;gap:8px;align-items:center;font-size:11px;margin:2px 0}
+.queued small{flex:none;color:var(--vscode-editorWarning-foreground)}
+.queued-text{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.queued button{flex:none;font-size:11px;padding:0 8px}
 .changed{font-size:11px;margin-top:4px;color:var(--vscode-descriptionForeground)}
 .ask{border:1px solid var(--vscode-editorWarning-foreground);border-radius:4px;padding:8px 10px;margin:8px 0}
 .ask pre{max-height:220px;overflow:auto;margin:6px 0;padding:8px;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--vscode-editor-font-family);background:var(--vscode-textCodeBlock-background)}

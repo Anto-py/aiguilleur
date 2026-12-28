@@ -376,3 +376,92 @@ test('la conversation d’avant la 0.8.0 est reprise dans l’historique', async
   assert.deepEqual(provider.history.list().map((x) => x.title), ['ancienne']);
   assert.equal(d.conversation, provider.id);
 });
+
+// Une réponse que le test termine à la main : chaque appel attend dans « calls ».
+async function held(changes = {}) {
+  const c = await chat({ 'order.difficile': ['claude'], ...changes });
+  const calls = [];
+  P.askClaude = ({ messages, signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(Object.assign(new Error('arrêt'), { kind: 'cancel' })));
+    calls.push({ messages, end: () => resolve({ text: 'ok', model: 'faux' }), fail: (extra) => reject(Object.assign(new Error('panne'), { kind: 'error', ...extra })) });
+  });
+  const send = (text) => provider.onMessage({ type: 'ask', text });
+  const call = async (n) => { while (calls.length < n) await soon(); return calls[n - 1]; };
+  const last = (type) => c.posted.filter((m) => m.type === type).at(-1);
+  return { ...c, send, call, last };
+}
+const questions = () => provider.items.filter((i) => i.role === 'user').map((i) => i.text);
+
+test('un message envoyé pendant une réponse attend, puis part seul', async () => {
+  const c = await held();
+  const running = c.send('une');
+  await c.call(1);
+  await c.send('deux');
+  await c.send('trois');
+  assert.deepEqual(c.last('queue').items.map((q) => q.text), ['deux', 'trois']);
+  assert.deepEqual(questions(), ['une']);
+  (await c.call(1)).end();
+  (await c.call(2)).end();
+  (await c.call(3)).end();
+  await running;
+  assert.deepEqual(questions(), ['une', 'deux', 'trois']);
+  assert.equal(provider.items.length, 6);
+  assert.deepEqual(c.last('queue').items, []);
+  assert.deepEqual(c.posted.filter((m) => m.type === 'user').map((m) => m.item.text), ['une', 'deux', 'trois']);
+});
+
+test('arrêter envoie le message en attente, qui garde la question arrêtée en contexte', async () => {
+  const c = await held();
+  const running = c.send('une');
+  await c.call(1);
+  await c.send('deux');
+  await provider.onMessage({ type: 'stop' });
+  const next = await c.call(2);
+  const sent = next.messages.map((m) => m.content).join('\n');
+  assert.match(sent, /une[\s\S]*arrêtée par l’utilisateur[\s\S]*deux/);
+  next.end();
+  await running;
+  assert.ok(provider.items[0].cancelled);
+  assert.equal(c.last('error'), undefined);
+});
+
+test('après une panne, la file n’est pas envoyée : elle revient dans le champ', async () => {
+  const c = await held();
+  const running = c.send('une');
+  await c.call(1);
+  await c.send('deux');
+  (await c.call(1)).fail();
+  await running;
+  assert.deepEqual(c.last('error').restore, { text: 'une\n\ndeux', force: true });
+  assert.deepEqual(provider.items, []);
+  assert.deepEqual(provider.queue, []);
+});
+
+test('panne après des modifications : la file revient aussi, la question reste', async () => {
+  vscode.workspace.workspaceFolders = [FOLDER];
+  const c = await held();
+  let fail;
+  A.askClaudeAgent = () => new Promise((_, reject) => { fail = () => reject(Object.assign(new Error('panne'), { kind: 'error', acted: true, changed: ['a.txt'] })); });
+  const running = c.send('une');
+  while (!fail) await soon();
+  await c.send('deux');
+  fail();
+  await running;
+  assert.equal(c.last('restore').text, 'deux');
+  assert.deepEqual(questions(), ['une']);
+});
+
+test('un message en attente se reprend ; « Nouvelle conversation » vide la file', async () => {
+  const c = await held();
+  const running = c.send('une');
+  await c.call(1);
+  await c.send('deux');
+  await provider.onMessage({ type: 'unqueue', id: c.last('queue').items[0].id });
+  assert.equal(c.last('restore').text, 'deux');
+  assert.deepEqual(c.last('queue').items, []);
+  await c.send('trois');
+  await commands['aiguilleur.newChat']();
+  await running;
+  assert.deepEqual(provider.items, []);
+  assert.deepEqual(provider.queue, []);
+});

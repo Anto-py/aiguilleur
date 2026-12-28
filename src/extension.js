@@ -82,6 +82,8 @@ class Chat {
     const data = (ctx.storageUri || ctx.globalStorageUri).fsPath;
     this.pieces = path.join(data, 'pieces');
     this.pending = []; // pièces jointes à la prochaine question
+    this.queue = []; // questions envoyées pendant une réponse
+    this.queueId = 0;
     this.history = new History(path.join(data, 'conversations'));
     this.restore();
   }
@@ -149,6 +151,7 @@ class Chat {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="${uri('chat.css')}"></head><body>
 <div id="quota" aria-label="Quotas"></div><main id="log" aria-live="polite"></main>
+<div id="queue" aria-label="Messages en attente" hidden></div>
 <div id="busy" hidden><span class="rail" aria-hidden="true"><svg viewBox="0 0 34 14" width="34" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2 10h30M10 10c6 0 6-6 12-6h10"/></svg><i></i><i></i></span><span id="busy-text" role="status"></span><span id="busy-time"></span></div>
 <form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser un fichier)" aria-label="Question"></textarea>
 <div class="bar"><select id="who" aria-label="Service" title="IA qui répond"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
@@ -169,7 +172,7 @@ class Chat {
       this.post({ type: 'load', items: this.items, busy: !!this.abort });
       for (const sub of this.turn?.subs || []) this.post({ type: 'sub', sub });
       for (const { payload } of this.asks.values()) this.post(payload);
-      this.postPending(); this.sendQuota(); this.refresh();
+      this.postPending(); this.postQueue(); this.sendQuota(); this.refresh();
     }
     else if (m.type === 'permission-answer') this.reply(m.id, m.ok);
     else if (m.type === 'trust') await vscode.commands.executeCommand('workbench.trust.manage');
@@ -177,6 +180,7 @@ class Chat {
     else if (m.type === 'retry') await this.retry();
     else if (m.type === 'continue') await this.resume(m.forced);
     else if (m.type === 'stop') this.abort?.abort();
+    else if (m.type === 'unqueue') this.unqueue(m.id);
     else if (m.type === 'attach') this.attach();
     else if (m.type === 'pick') await this.pick();
     else if (m.type === 'drop-uris') this.addSources(m.uris.filter((u) => String(u).startsWith('file:')).map((u) => ({ path: fileURLToPath(u) })));
@@ -198,12 +202,34 @@ class Chat {
   }
 
   async ask({ text, forced }) {
-    if (this.abort || !String(text).trim()) return;
-    const files = this.pending;
+    if (!String(text).trim()) return;
+    const question = { text, forced, files: this.pending };
     this.pending = [];
     this.postPending();
-    this.items.push({ role: 'user', text, files });
-    await this.run({ forced });
+    // Une réponse est en cours : la question attend son tour, avec ses pièces et l'IA choisie.
+    if (this.abort) { this.queue.push({ id: ++this.queueId, ...question }); return this.postQueue(); }
+    await this.run(this.enter(question));
+  }
+  // La question entre dans la conversation et s'affiche.
+  enter({ text, files, forced }) {
+    const item = { role: 'user', text, files };
+    this.items.push(item);
+    this.post({ type: 'user', item });
+    return { forced };
+  }
+  postQueue() { this.post({ type: 'queue', items: this.queue.map(({ id, text, files }) => ({ id, text, files: files.map((f) => f.name) })) }); }
+  // Rend des questions non envoyées : leurs pièces à la prochaine question, leur texte au champ de saisie.
+  giveBack(questions) {
+    this.pending = [...questions.flatMap((q) => q.files), ...this.pending];
+    this.postPending();
+    this.postQueue();
+  }
+  unqueue(id) {
+    const found = this.queue.find((q) => q.id === id);
+    if (!found) return;
+    this.queue = this.queue.filter((q) => q !== found);
+    this.giveBack([found]);
+    this.post({ type: 'restore', text: found.text });
   }
   async retry() {
     const last = this.items[this.items.length - 1];
@@ -235,6 +261,7 @@ class Chat {
     const messages = this.items.map((i, n) => {
       const files = F.piecesOf(i);
       const content = [i.handoff ? handoff(NAMES[this.items[n - 1].provider]) : i.text, ...files.map(F.describePiece),
+        ...(i.cancelled ? ['[Réponse à ce message arrêtée par l’utilisateur avant la fin.]'] : []),
         ...(i.changed?.length ? [`[Fichiers modifiés par l'agent : ${i.changed.join(', ')}]`] : []),
         ...(i.actions?.length ? [`[Actions de l'agent :\n${i.actions.join('\n')}]`] : []),
         ...(i.subs?.length ? [`[Missions confiées à des sous-agents :\n${i.subs.map((s) => `${s.objectif.slice(0, 200)} : ${STATES[s.state]}`).join('\n')}]`] : [])].join('\n\n');
@@ -270,6 +297,9 @@ class Chat {
       this.post({ type: 'done', item });
     } catch (e) {
       this.settle(this.turn);
+      const halted = abort.signal.aborted; // « Arrêter », et non une panne
+      // Après une panne, la file ne part pas à l'aveugle : elle revient dans le champ de saisie.
+      const back = halted ? [] : this.queue.splice(0);
       if (e.acted) {
         // L'agent a déjà agi : la question reste, avec ce qui a changé.
         const why = e.kind === 'cancel' ? 'arrêt demandé' : e.kind === 'limit' ? 'limite atteinte' : e.message;
@@ -277,12 +307,22 @@ class Chat {
         this.items.push({ role: 'assistant', text: `${e.text ? `${e.text}\n\n` : ''}**Interrompu :** ${why}. Vérifie ce qui a été fait avant de continuer.`,
           tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, changed: e.changed, actions: e.actions, ...(this.turn?.subs.length ? { subs: this.turn.subs } : {}) });
         this.post({ type: 'load', items: this.items });
+        if (back.length) {
+          this.giveBack(back);
+          this.post({ type: 'restore', text: back.map((q) => q.text).join('\n\n') });
+          this.post({ type: 'error', text: 'Message en attente remis dans le champ de saisie, sans être envoyé.' });
+        }
+      } else if (halted && this.queue.length && !user.handoff) {
+        // La suite part aussitôt : la question arrêtée reste, pour qu'elle garde son contexte.
+        user.cancelled = true;
+        this.post({ type: 'load', items: this.items });
       } else {
         this.items.pop(); // la question revient dans le champ de saisie, ou le bouton « Continuer » reparaît
         this.post({ type: 'load', items: this.items });
-        this.pending = [...F.piecesOf(user), ...this.pending];
-        this.postPending();
-        this.post({ type: 'error', text: e.kind === 'cancel' ? 'Arrêté.' : e.message, restore: user.handoff ? undefined : { text: user.text } });
+        this.giveBack([{ files: F.piecesOf(user) }, ...back]);
+        const text = [user.handoff ? '' : user.text, ...back.map((q) => q.text)].filter(Boolean).join('\n\n');
+        // « force » : les messages de la file s'ajoutent au brouillon au lieu d'être perdus.
+        this.post({ type: 'error', text: e.kind === 'cancel' ? 'Arrêté.' : e.message, restore: text ? { text, force: back.length > 0 } : undefined });
       }
     } finally {
       this.denyAll();
@@ -293,6 +333,11 @@ class Chat {
       this.sendQuota();
       this.refresh();
     }
+    // Le message suivant de la file part ici : la promesse gardée le couvre aussi.
+    const next = this.queue.shift();
+    if (!next) return;
+    this.postQueue();
+    await this.execute(this.enter(next));
   }
 
   // La carte d'un sous-agent interne au programme qui répond.
@@ -441,10 +486,12 @@ class Chat {
     this.post({ type: 'load', items });
   }
   async newChat() {
+    const dropped = this.queue.splice(0); // avant l'arrêt, qui les ferait partir
+    this.postQueue();
     this.abort?.abort(); this.denyAll();
     // La réponse arrêtée s'enregistre dans son ancienne conversation, pas dans la nouvelle.
     await this.running?.catch(() => {});
-    F.discard(this.pending, this.pieces);
+    F.discard([...this.pending, ...dropped.flatMap((q) => q.files)], this.pieces);
     this.pending = [];
     this.show(newId(), []);
     this.postPending();
@@ -483,7 +530,7 @@ async function activate(ctx) {
   });
   const reg = (id, fn) => ctx.subscriptions.push(vscode.commands.registerCommand(id, fn));
   ctx.subscriptions.push(vscode.window.registerWebviewViewProvider('aiguilleur.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
-  ctx.subscriptions.push({ dispose: () => { chat.abort?.abort(); compose.panel?.dispose?.(); } });
+  ctx.subscriptions.push({ dispose: () => { chat.queue = []; chat.abort?.abort(); compose.panel?.dispose?.(); } });
   ctx.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration('aiguilleur')) { chat.refresh(); compose.sync(); }
   }));

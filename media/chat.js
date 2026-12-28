@@ -2,7 +2,7 @@
 const vs = acquireVsCodeApi();
 const $ = (id) => document.getElementById(id);
 const log = $('log'), input = $('input');
-let files = [], busy = false, live;
+let busy = false, live;
 const subs = new Map(); // les sous-agents de la question en cours
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
@@ -93,14 +93,36 @@ function head(box, it) {
 }
 function add(it) {
   log.querySelector('.empty')?.remove();
-  if (it.role === 'user') { const u = el('div', 'user', it.text); const joined = it.files || (it.file ? [it.file] : []); if (joined.length) u.append(el('small', '', 'Joint : ' + joined.map((f) => f.name).join(', '))); log.append(u); return; }
+  if (it.role === 'user') { const u = el('div', 'user', it.text); const joined = it.files || (it.file ? [it.file] : []); if (joined.length) u.append(el('small', '', 'Joint : ' + joined.map((f) => f.name).join(', '))); if (it.cancelled) u.append(el('small', '', 'Arrêté avant la réponse')); log.append(u); return; }
   const b = el('div', 'bot'); head(b, it); if (it.subs?.length) b.append(subPanel(it.subs)); b.append(markdown(it.text));
   if (it.changed?.length) b.append(el('div', 'changed', 'Fichiers modifiés : ' + it.changed.join(', ')));
-  if (it.actions?.length) b.append(el('div', 'tool', it.actions.join('\n')));
+  let tools;
+  if (it.actions?.length) { tools = toolBox(); tools.append(el('div', 'tool', it.actions.join('\n'))); b.append(tools); }
   if (it.acted) b.dataset.acted = '1';
   if (it.interrupted) b.dataset.interrupted = '1';
   log.append(b);
+  if (tools) tools.scrollTop = tools.scrollHeight;
 }
+// Les actions de l'agent tiennent dans une fenêtre de quatre lignes, qui défile.
+function toolBox() {
+  const box = el('div', 'tools');
+  box.tabIndex = 0; box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Actions de l’agent');
+  return box;
+}
+// Messages envoyés pendant une réponse : ils partiront dans l'ordre.
+function queued(items) {
+  const box = $('queue'); box.hidden = !items.length;
+  box.replaceChildren(...items.map((q) => {
+    const row = el('div', 'queued'), back = el('button', 'ghost', 'Reprendre');
+    back.type = 'button'; back.title = 'Retirer de la file et remettre dans le champ de saisie';
+    back.onclick = () => vs.postMessage({ type: 'unqueue', id: q.id });
+    const what = el('div', 'queued-text', q.text);
+    what.title = q.files.length ? `${q.text}\nJoint : ${q.files.join(', ')}` : q.text;
+    row.append(el('small', '', 'En attente'), what, back);
+    return row;
+  }));
+}
+const restore = (text) => { input.value = [text, input.value].filter(Boolean).join('\n\n'); grow(); };
 function retryButton() {
   log.querySelectorAll('.retry').forEach((b) => b.remove());
   // Un message d'erreur affiché sous la réponse ne doit pas faire disparaître le bouton.
@@ -116,7 +138,6 @@ const bottom = () => { log.scrollTop = log.scrollHeight; };
 const near = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
 
 function chips(list) {
-  files = list;
   const box = $('chips'); box.hidden = !list.length;
   box.replaceChildren(...list.map((f) => {
     const chip = el('span', 'chip', f.name), x = el('button', 'ghost', '×');
@@ -178,8 +199,12 @@ const ICONS = { edit: '✎', execute: '$', delete: '✕', move: '→', read: '�
 function tool(t) {
   let line = live.lines.get(t.id);
   if (t.hidden) { line?.remove(); return; }
-  if (!line) { line = el('div', 'tool'); live.lines.set(t.id, line); live.actions.append(line); }
+  // En tête des actions : les demandes d'accord restent dessous, hors de la fenêtre.
+  if (!live.tools) { live.tools = toolBox(); live.actions.prepend(live.tools); }
+  const box = live.tools, follow = box.scrollHeight - box.scrollTop - box.clientHeight < 8; // on ne ramène pas qui est remonté lire
+  if (!line) { line = el('div', 'tool'); live.lines.set(t.id, line); box.append(line); }
   line.textContent = `${ICONS[t.kind] || '•'} ${t.title || ''}${t.status === 'failed' ? ' (refusé ou échoué)' : ''}`;
+  if (follow) box.scrollTop = box.scrollHeight;
 }
 const ASK = { execute: 'lancer une commande', edit: 'modifier un fichier', delete: 'supprimer', move: 'déplacer', fetch: 'aller sur le web', read: 'lire' };
 function permission(m) {
@@ -242,6 +267,7 @@ function setBusy(v) {
   if (!v) clearInterval(timer);
   $('busy').hidden = !v;
   busy = v;
+  input.placeholder = v ? 'Écris la suite : Entrée la met en attente' : 'Pose ta question… (Maj + glisser un fichier)';
   const send = $('send'); send.textContent = v ? '■' : '↑'; send.title = v ? 'Arrêter' : 'Envoyer'; send.setAttribute('aria-label', send.title);
   retryButton();
 }
@@ -250,15 +276,15 @@ function grow() { input.style.height = 'auto'; input.style.height = `${input.scr
 input.oninput = grow;
 addEventListener('resize', grow);
 
-$('form').onsubmit = (e) => {
-  e.preventDefault();
-  if (busy) return vs.postMessage({ type: 'stop' });
+// L'extension affiche la question, ou la met en file si une réponse est en cours.
+function submit() {
   const text = input.value.trim(); if (!text) return;
-  add({ role: 'user', text, files });
   vs.postMessage({ type: 'ask', text, forced: $('who').value });
-  input.value = ''; grow(); bottom();
-};
-input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) $('form').requestSubmit(); } };
+  input.value = ''; grow();
+}
+// Le bouton arrête pendant une réponse ; Entrée envoie toujours.
+$('form').onsubmit = (e) => { e.preventDefault(); if (busy) vs.postMessage({ type: 'stop' }); else submit(); };
+input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } };
 $('attach').onclick = () => vs.postMessage({ type: 'attach' });
 $('pick').onclick = () => vs.postMessage({ type: 'pick' });
 $('order').onclick = () => vs.postMessage({ type: 'compose' });
@@ -316,7 +342,10 @@ addEventListener('message', ({ data: m }) => {
   else if (m.type === 'agent-note' && live) live.actions.append(el('div', 'note', m.text));
   else if (m.type === 'text' && live) { live.text += m.text; does('écrit'); pending = pending || requestAnimationFrame(draw); }
   else if (m.type === 'done') { live?.box.remove(); live = null; subs.clear(); const n = near(); add(m.item); contextMeter(m.item.context, m.item.dropped); retryButton(); if (n) bottom(); }
-  else if (m.type === 'error') { live?.box.remove(); live = null; subs.clear(); log.append(el('div', 'error', m.text)); if (m.restore && !input.value) { input.value = m.restore.text; grow(); } bottom(); }
+  else if (m.type === 'error') { live?.box.remove(); live = null; subs.clear(); log.append(el('div', 'error', m.text)); if (m.restore && (m.restore.force || !input.value)) restore(m.restore.text); bottom(); }
+  else if (m.type === 'user') { add(m.item); retryButton(); bottom(); }
+  else if (m.type === 'queue') queued(m.items);
+  else if (m.type === 'restore') restore(m.text);
   else if (m.type === 'pending') chips(m.files);
   else if (m.type === 'context') contextMeter(m.context);
   else if (m.type === 'quota') {
