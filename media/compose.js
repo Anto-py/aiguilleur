@@ -15,8 +15,11 @@ const TIERS = [
 ];
 const NAMES = { ollama: 'Ollama Cloud', antigravity: 'Antigravity', codex: 'Codex', claude: 'Claude Code' };
 
-let savedOrder = { simple: [], moyenne: [], difficile: [] };
-let draft = { simple: [], moyenne: [], difficile: [] };
+let savedCost = 'equilibre';
+let activeCost = 'equilibre';
+let savedOrders = {};
+let draftOrders = {};
+let defaultOrders = {};
 let enabled = {};
 let status = {};
 let prices = {};
@@ -45,16 +48,29 @@ function family(model) {
   const m = /opus|sonnet/i.exec(model || '');
   return m ? m[0].toLowerCase() : undefined;
 }
+const emptyOrder = () => ({ simple: [], moyenne: [], difficile: [] });
 function cloneOrder(o) {
-  return { simple: [...(o.simple || [])], moyenne: [...(o.moyenne || [])], difficile: [...(o.difficile || [])] };
+  return { simple: [...(o?.simple || [])], moyenne: [...(o?.moyenne || [])], difficile: [...(o?.difficile || [])] };
+}
+function cloneOrders(map) {
+  return Object.fromEntries(Object.entries(map).map(([k, v]) => [k, cloneOrder(v)]));
+}
+function currentDraft() {
+  if (!draftOrders[activeCost]) draftOrders[activeCost] = emptyOrder();
+  return draftOrders[activeCost];
 }
 function sameOrder(a, b) {
   return TIERS.every(({ id }) => {
-    const la = a[id] || [], lb = b[id] || [];
+    const la = a?.[id] || [], lb = b?.[id] || [];
     return la.length === lb.length && la.every((v, i) => v === lb[i]);
   });
 }
-function isDirty() { return !sameOrder(draft, savedOrder); }
+function profileDirty(id) {
+  return !sameOrder(draftOrders[id], savedOrders[id]);
+}
+function isDirty() {
+  return activeCost !== savedCost || presets.some((p) => profileDirty(p.id));
+}
 
 function fmtPrice(n) {
   return Number(n).toLocaleString('fr', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
@@ -70,6 +86,11 @@ function updateControls() {
   const dirty = isDirty();
   $('save').disabled = !dirty;
   $('cancel').disabled = !dirty;
+  const reset = $('reset-preset');
+  if (reset) {
+    const def = defaultOrders[activeCost];
+    reset.disabled = !def || sameOrder(currentDraft(), def);
+  }
   renderPresets();
 }
 
@@ -77,13 +98,16 @@ function renderPresets() {
   const box = $('preset-buttons');
   box.textContent = '';
   for (const p of presets) {
-    const active = sameOrder(draft, p.order);
-    const b = el('button', `ghost preset-btn${active ? ' active' : ''}`, p.label);
+    const active = p.id === activeCost;
+    const modified = profileDirty(p.id);
+    const b = el('button', `ghost preset-btn${active ? ' active' : ''}`, modified ? `${p.label} •` : p.label);
     b.type = 'button';
     b.title = p.description;
+    b.setAttribute('aria-pressed', String(active));
     b.onclick = () => {
-      draft = cloneOrder(p.order);
-      setStatus(`Préréglage « ${p.label} » appliqué (non enregistré).`);
+      if (p.id === activeCost) return;
+      activeCost = p.id;
+      setStatus(isDirty() ? `Profil « ${p.label} » affiché (non enregistré).` : '');
       renderAll();
     };
     box.append(b);
@@ -123,7 +147,7 @@ function badgesFor(entry, tier) {
 }
 
 function moveEntry(tier, from, to) {
-  const list = draft[tier];
+  const list = currentDraft()[tier];
   if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return;
   const [item] = list.splice(from, 1);
   list.splice(to, 0, item);
@@ -133,18 +157,19 @@ function moveEntry(tier, from, to) {
 }
 
 function removeEntry(tier, index) {
-  draft[tier].splice(index, 1);
+  currentDraft()[tier].splice(index, 1);
   setStatus('');
   renderColumn(tier);
   updateControls();
 }
 
 // Un modèle ne figure qu'une fois par colonne, quel que soit son niveau de réflexion.
-const usedIn = (tier) => new Set(draft[tier].map((e) => parseEntry(e).base));
+const usedIn = (tier) => new Set(currentDraft()[tier].map((e) => parseEntry(e).base));
 
 function setEffort(tier, index, effort) {
-  const { provider, base } = parseEntry(draft[tier][index]);
-  draft[tier][index] = effort ? (provider === 'antigravity' ? `${base}-${effort}` : `${base}@${effort}`) : base;
+  const list = currentDraft()[tier];
+  const { provider, base } = parseEntry(list[index]);
+  list[index] = effort ? (provider === 'antigravity' ? `${base}-${effort}` : `${base}@${effort}`) : base;
   setStatus('');
   renderColumn(tier);
   updateControls();
@@ -164,7 +189,7 @@ function effortsFor(provider, base, model, effort) {
 }
 
 function effortSelect(tier, index) {
-  const { provider, model, base, effort } = parseEntry(draft[tier][index]);
+  const { provider, model, base, effort } = parseEntry(currentDraft()[tier][index]);
   const levels = effortsFor(provider, base, model, effort);
   // Un niveau déjà écrit reste visible, même si le modèle ne l'annonce pas.
   const choices = effort && !levels.includes(effort) ? [...levels, effort] : levels;
@@ -187,7 +212,7 @@ function effortSelect(tier, index) {
 
 function addEntry(tier, entry) {
   if (!entry || usedIn(tier).has(parseEntry(entry).base)) return;
-  draft[tier].push(entry);
+  currentDraft()[tier].push(entry);
   filters[tier] = '';
   setStatus('');
   renderColumn(tier);
@@ -322,7 +347,7 @@ function renderColumn(tier) {
   if (!col) return;
   const listEl = col.querySelector('.list');
   listEl.textContent = '';
-  const entries = draft[tier] || [];
+  const entries = currentDraft()[tier] || [];
   if (!entries.length) {
     listEl.append(el('div', 'empty-col', 'Aucun modèle configuré pour ce niveau.'));
   } else {
@@ -385,11 +410,20 @@ $('save').onclick = () => {
   if (!isDirty()) return;
   $('save').disabled = true;
   setStatus('Enregistrement…');
-  vs.postMessage({ type: 'save', order: draft });
+  vs.postMessage({ type: 'save', cost: activeCost, order: currentDraft(), profiles: draftOrders });
 };
 $('cancel').onclick = () => {
-  draft = cloneOrder(savedOrder);
+  activeCost = savedCost;
+  draftOrders = cloneOrders(savedOrders);
   setStatus('Modifications annulées.');
+  renderAll();
+};
+$('reset-preset').onclick = () => {
+  const def = defaultOrders[activeCost];
+  if (!def || sameOrder(currentDraft(), def)) return;
+  draftOrders[activeCost] = cloneOrder(def);
+  const label = presets.find((p) => p.id === activeCost)?.label || activeCost;
+  setStatus(`Ordre par défaut rétabli pour « ${label} » (non enregistré).`);
   renderAll();
 };
 $('refresh').onclick = () => {
@@ -401,16 +435,24 @@ buildBoard();
 
 addEventListener('message', ({ data: m }) => {
   if (m.type === 'state') {
-    const wasClean = !isDirty();
-    savedOrder = cloneOrder(m.order);
-    if (wasClean || !TIERS.some(({ id }) => draft[id].length)) {
-      draft = cloneOrder(m.order);
+    const hadState = presets.length > 0;
+    const wasClean = !hadState || !isDirty();
+    presets = m.presets || [];
+    savedCost = m.cost || 'equilibre';
+    savedOrders = Object.fromEntries(presets.map((p) => [p.id, cloneOrder(p.order)]));
+    defaultOrders = Object.fromEntries(presets.map((p) => [p.id, cloneOrder(p.defaultOrder || p.order)]));
+    if (wasClean) {
+      activeCost = savedCost;
+      draftOrders = cloneOrders(savedOrders);
+    } else {
+      for (const p of presets) {
+        if (!draftOrders[p.id]) draftOrders[p.id] = cloneOrder(p.order);
+      }
     }
     enabled = m.enabled || {};
     status = m.status || {};
     prices = m.prices || {};
     ollamaDefaults = m.ollamaDefaults || { small: '', large: '' };
-    presets = m.presets || [];
     renderAll();
   } else if (m.type === 'models-loading') {
     $('loading').hidden = !m.loading;
@@ -427,8 +469,16 @@ addEventListener('message', ({ data: m }) => {
     }
     for (const t of TIERS) renderColumn(t.id);
   } else if (m.type === 'saved') {
-    savedOrder = cloneOrder(m.order);
-    draft = cloneOrder(m.order);
+    if (m.presets?.length) {
+      presets = m.presets;
+      savedOrders = Object.fromEntries(presets.map((p) => [p.id, cloneOrder(p.order)]));
+      defaultOrders = Object.fromEntries(presets.map((p) => [p.id, cloneOrder(p.defaultOrder || p.order)]));
+    } else if (m.order) {
+      savedOrders[m.cost || activeCost] = cloneOrder(m.order);
+    }
+    savedCost = m.cost || activeCost;
+    activeCost = savedCost;
+    draftOrders = cloneOrders(savedOrders);
     setStatus('Enregistré.', 'ok');
     renderAll();
   } else if (m.type === 'error') {

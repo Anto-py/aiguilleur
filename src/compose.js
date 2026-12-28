@@ -33,8 +33,8 @@ const dedupeKey = (provider, model) => (provider === 'antigravity' && model
 
 const PRESETS = {
   econome: {
-    label: 'Économe',
-    description: 'Petits modèles et Ollama Cloud en tête.',
+    label: 'Éco',
+    description: 'Économe : petits modèles et Ollama Cloud en tête.',
     order: {
       simple: ['ollama:inkling-2-small', 'antigravity:gemini-4-neon-low', 'claude:haiku', 'codex'],
       moyenne: ['ollama', 'antigravity:gemini-4-neon-medium', 'codex', 'claude:sonnet'],
@@ -43,7 +43,7 @@ const PRESETS = {
   },
   equilibre: {
     label: 'Équilibré',
-    description: 'Ordre par défaut de l’Aiguilleur.',
+    description: 'Équilibré : ordre par défaut de l’Aiguilleur.',
     order: {
       simple: [...ORDER.simple],
       moyenne: [...ORDER.moyenne],
@@ -51,8 +51,8 @@ const PRESETS = {
     },
   },
   qualite: {
-    label: 'Qualité maximale',
-    description: 'Modèles les plus forts d’abord.',
+    label: 'Max',
+    description: 'Qualité maximale : modèles les plus forts d’abord.',
     order: {
       simple: ['antigravity:gemini-4-neon-medium', 'codex', 'claude:sonnet', 'ollama'],
       moyenne: ['claude:sonnet', 'antigravity:gemini-4-neon-high', 'codex', 'claude:opus'],
@@ -81,6 +81,20 @@ function sanitizeOrder(raw = {}) {
   return Object.fromEntries(TIERS.map((t) => [t, sanitizeList(raw[t])]));
 }
 
+function sanitizeProfiles(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const id of Object.keys(PRESETS)) {
+    const entry = raw[id];
+    if (!entry || typeof entry !== 'object' || !TIERS.some((t) => Array.isArray(entry[t]))) continue;
+    out[id] = Object.fromEntries(TIERS.map((t) => [
+      t,
+      sanitizeList(Array.isArray(entry[t]) ? entry[t] : PRESETS[id].order[t]),
+    ]));
+  }
+  return out;
+}
+
 function presetOrder(id, enabled = {}) {
   const preset = PRESETS[id];
   if (!preset) return undefined;
@@ -90,20 +104,40 @@ function presetOrder(id, enabled = {}) {
   ]));
 }
 
+// Ordre d'un profil de coût : celui que l'utilisateur a enregistré, sinon le préréglage par défaut.
+function profileOrder(id, { profiles, enabled = {} } = {}) {
+  if (!Object.hasOwn(PRESETS, id)) return undefined;
+  const saved = sanitizeProfiles(profiles)[id];
+  return saved || presetOrder(id, enabled);
+}
+
 const sameOrder = (a, b) => TIERS.every((t) => {
   const la = a?.[t] || [], lb = b?.[t] || [];
   return la.length === lb.length && la.every((v, i) => v === lb[i]);
 });
 
-// Le préréglage dont l'ordre correspond aux réglages actuels, ou '' quand l'ordre est personnalisé.
-// Les services désactivés sont écartés des deux côtés : désactiver une IA ne change pas le préréglage.
-function currentPreset(order, enabled = {}) {
+const effectiveOrder = (order, enabled = {}) => {
   const keep = (entry) => enabled[parseEntry(entry).provider] !== false;
-  const effective = Object.fromEntries(TIERS.map((t) => {
+  return Object.fromEntries(TIERS.map((t) => {
     const list = Array.isArray(order?.[t]) ? order[t] : ORDER[t];
     return [t, sanitizeList(list).filter(keep)];
   }));
-  return Object.keys(PRESETS).find((id) => sameOrder(effective, presetOrder(id, enabled))) || '';
+};
+
+// Compare deux ordres en ignorant les services désactivés.
+const sameEffectiveOrder = (a, b, enabled = {}) => sameOrder(effectiveOrder(a, enabled), effectiveOrder(b, enabled));
+
+// Le profil dont l'ordre correspond aux réglages actuels, ou '' si aucun ne correspond.
+// Les services désactivés sont écartés des deux côtés : désactiver une IA ne change pas le profil.
+function currentPreset(order, enabled = {}, profiles) {
+  const effective = effectiveOrder(order, enabled);
+  return Object.keys(PRESETS).find((id) => sameOrder(effective, effectiveOrder(profileOrder(id, { profiles, enabled }), enabled))) || '';
+}
+
+// Profil actif : celui qui est mémorisé, sinon celui qui correspond à l'ordre actuel (reprise avant 0.10.2), sinon Équilibré.
+function resolveCost({ cost, order, profiles, enabled = {} } = {}) {
+  if (Object.hasOwn(PRESETS, cost)) return cost;
+  return currentPreset(order, enabled, profiles) || 'equilibre';
 }
 
 async function available({ P, c, cwd, key, codexModels }) {
@@ -162,7 +196,7 @@ function html({ webview, extensionUri, vscode }) {
 <header class="top">
   <div class="title">
     <h1>Ordre des modèles</h1>
-    <p class="sub">En mode Auto, l’Aiguilleur essaie chaque colonne de haut en bas selon la difficulté.</p>
+    <p class="sub">Chaque profil de coût (Éco, Équilibré, Max) mémorise son propre ordre. En mode Auto, l’Aiguilleur essaie chaque colonne de haut en bas selon la difficulté.</p>
   </div>
   <div class="actions">
     <span id="status" aria-live="polite"></span>
@@ -171,9 +205,10 @@ function html({ webview, extensionUri, vscode }) {
     <button type="button" id="save" disabled>Enregistrer</button>
   </div>
 </header>
-<section class="presets" aria-label="Préréglages">
-  <span class="presets-label">Préréglages :</span>
+<section class="presets" aria-label="Profils de coût">
+  <span class="presets-label">Profil de coût :</span>
   <div id="preset-buttons" class="preset-buttons"></div>
+  <button type="button" id="reset-preset" class="ghost preset-btn" disabled title="Revenir à l’ordre par défaut pour ce profil (à enregistrer)">Réinitialiser ce profil</button>
   <span id="loading" class="loading" hidden>Chargement des modèles…</span>
 </section>
 <div id="warning" class="warning" hidden role="status"></div>
@@ -183,7 +218,7 @@ function html({ webview, extensionUri, vscode }) {
 }
 
 class ComposeEditor {
-  constructor({ vscode, ctx, P, getConfig, getStatus, getKey, getCwd, getCodexModels, now = Date.now }) {
+  constructor({ vscode, ctx, P, getConfig, getStatus, getKey, getCwd, getCodexModels, onSaved, now = Date.now }) {
     this.vscode = vscode;
     this.ctx = ctx;
     this.P = P;
@@ -192,28 +227,39 @@ class ComposeEditor {
     this.getKey = getKey;
     this.getCwd = getCwd;
     this.getCodexModels = getCodexModels;
+    this.onSaved = onSaved;
     this.now = now;
     this.panel = undefined;
     this.cache = undefined;
     this.loading = undefined;
+    this.saving = false;
   }
 
   post(m) { this.panel?.webview.postMessage(m); }
 
+  presetsPayload({ cost, order, profiles, enabled }) {
+    const saved = sanitizeProfiles(profiles);
+    return Object.entries(PRESETS).map(([id, p]) => {
+      const factory = presetOrder(id, enabled);
+      // Pour le profil actif, on affiche l'ordre effectif (qui peut avoir été retouché dans settings.json).
+      const shown = id === cost ? order : (saved[id] || factory);
+      return { id, label: p.label, description: p.description, order: shown, defaultOrder: factory };
+    });
+  }
+
   statePayload() {
     const c = this.getConfig();
     const order = Object.fromEntries(TIERS.map((t) => [t, Array.isArray(c.order[t]) ? [...c.order[t]] : [...ORDER[t]]]));
-    const presets = Object.entries(PRESETS).map(([id, p]) => ({
-      id, label: p.label, description: p.description, order: presetOrder(id, c.enabled),
-    }));
+    const cost = resolveCost({ cost: c.cost, order, profiles: c.profiles, enabled: c.enabled });
     return {
       type: 'state',
+      cost,
       order,
       enabled: c.enabled,
       status: this.getStatus(c),
       prices: c.prices || {},
       ollamaDefaults: { small: c.small, large: c.large },
-      presets,
+      presets: this.presetsPayload({ cost, order, profiles: c.profiles, enabled: c.enabled }),
     };
   }
 
@@ -238,7 +284,7 @@ class ComposeEditor {
   }
 
   sync() {
-    if (!this.panel) return;
+    if (!this.panel || this.saving) return;
     this.post(this.statePayload());
   }
 
@@ -274,14 +320,45 @@ class ComposeEditor {
     } else if (m.type === 'refresh-models') {
       await this.loadModels(true);
     } else if (m.type === 'save') {
-      const clean = sanitizeOrder(m.order);
-      const conf = this.vscode.workspace.getConfiguration('aiguilleur');
-      for (const tier of TIERS) {
-        await conf.update(`order.${tier}`, clean[tier], this.vscode.ConfigurationTarget.Global);
+      const c = this.getConfig();
+      const cost = resolveCost({ cost: Object.hasOwn(PRESETS, m.cost) ? m.cost : c.cost, order: c.order, profiles: c.profiles, enabled: c.enabled });
+      const nextProfiles = sanitizeProfiles(c.profiles);
+      const store = (id, order) => {
+        const clean = sanitizeOrder(order);
+        if (sameEffectiveOrder(clean, presetOrder(id, c.enabled), c.enabled)) delete nextProfiles[id];
+        else nextProfiles[id] = clean;
+        return clean;
+      };
+      if (m.profiles && typeof m.profiles === 'object') {
+        for (const id of Object.keys(PRESETS)) {
+          if (m.profiles[id]) store(id, m.profiles[id]);
+        }
       }
-      this.post({ type: 'saved', order: clean });
+      const activeOrder = m.order ? store(cost, m.order) : profileOrder(cost, { profiles: nextProfiles, enabled: c.enabled });
+      const conf = this.vscode.workspace.getConfiguration('aiguilleur');
+      this.saving = true;
+      try {
+        await conf.update('cost', cost, this.vscode.ConfigurationTarget.Global);
+        await conf.update('profiles', nextProfiles, this.vscode.ConfigurationTarget.Global);
+        for (const tier of TIERS) {
+          await conf.update(`order.${tier}`, activeOrder[tier], this.vscode.ConfigurationTarget.Global);
+        }
+      } finally {
+        this.saving = false;
+      }
+      this.post({
+        type: 'saved',
+        cost,
+        order: activeOrder,
+        presets: this.presetsPayload({ cost, order: activeOrder, profiles: nextProfiles, enabled: c.enabled }),
+      });
+      this.onSaved?.();
     }
   }
 }
 
-module.exports = { ComposeEditor, available, PRESETS, presetOrder, currentPreset, sanitizeOrder, NAMES, CLAUDE_MODELS, CACHE_TTL_MS, groupAntigravity };
+module.exports = {
+  ComposeEditor, available, PRESETS, presetOrder, profileOrder, currentPreset,
+  resolveCost, sanitizeOrder, sanitizeProfiles, sameEffectiveOrder,
+  NAMES, CLAUDE_MODELS, CACHE_TTL_MS, groupAntigravity,
+};

@@ -53,6 +53,7 @@ async function chat(changes, fail = []) {
   const calls = [];
   Object.assign(settings, {
     'claude.enabled': true, 'antigravity.enabled': true, 'ollama.enabled': true, 'ollama.prices': {},
+    cost: undefined, profiles: undefined,
     'order.simple': undefined, 'order.moyenne': undefined, 'order.difficile': undefined,
     'decision.mode': 'modele', reservePercent: 10, timeoutSeconds: 10,
   }, changes);
@@ -244,24 +245,69 @@ test('le panneau enregistre réflexion et permissions, et rien d’autre', async
   delete settings.reasoning; delete settings['agent.level'];
 });
 
-test('le sélecteur de coût applique un préréglage aux trois ordres, et signale un ordre personnalisé', async () => {
+test('chaque profil de coût mémorise son ordre et ne s’efface plus au changement de profil', async () => {
   const c = await chat({});
   const { presetOrder } = require('../src/compose');
   const all = { ollama: true, antigravity: true, codex: true, claude: true };
+  // Passe sur Éco, puis modifie l'ordre de Éco dans l'éditeur : Éco reste sélectionné et mémorisé.
   await provider.onMessage({ type: 'preset', id: 'econome' });
+  assert.equal(settings.cost, 'econome');
   assert.deepEqual(settings['order.simple'], presetOrder('econome', all).simple);
-  assert.deepEqual(settings['order.difficile'], presetOrder('econome', all).difficile);
   assert.equal(c.posted.filter((m) => m.type === 'quota').at(-1).settings.cost, 'econome');
+
+  panels.length = 0;
+  await commands['aiguilleur.composeOrder']();
+  const customEco = { simple: ['ollama:petit:1', 'claude:haiku'], moyenne: ['codex'], difficile: ['claude:sonnet', 'codex'] };
+  await panels[0].receive({ type: 'save', cost: 'econome', order: customEco, profiles: { econome: customEco } });
+  assert.equal(c.posted.filter((m) => m.type === 'quota').at(-1).settings.cost, 'econome');
+  assert.deepEqual(settings['order.difficile'], customEco.difficile);
+
+  // Bascule sur Max puis retour sur Éco : l'ordre personnalisé de Éco revient intact.
   await provider.onMessage({ type: 'preset', id: 'qualite' });
   assert.equal(c.posted.filter((m) => m.type === 'quota').at(-1).settings.cost, 'qualite');
-  // Un préréglage inconnu ne touche à rien et renvoie l'état courant.
+  assert.deepEqual(settings['order.difficile'], presetOrder('qualite', all).difficile);
+
+  await provider.onMessage({ type: 'preset', id: 'econome' });
+  assert.equal(c.posted.filter((m) => m.type === 'quota').at(-1).settings.cost, 'econome');
+  assert.deepEqual(settings['order.simple'], customEco.simple);
+  assert.deepEqual(settings['order.difficile'], customEco.difficile);
+
+  // Une retouche manuelle dans settings.json est aussi conservée quand on quitte le profil.
+  settings['order.moyenne'] = ['claude:sonnet'];
+  await provider.onMessage({ type: 'preset', id: 'qualite' });
+  assert.deepEqual(settings.profiles.econome.moyenne, ['claude:sonnet']);
+  await provider.onMessage({ type: 'preset', id: 'econome' });
+  assert.deepEqual(settings['order.moyenne'], ['claude:sonnet']);
+
+  // Un profil inconnu ne touche à rien et renvoie l'état courant.
   const before = settings['order.simple'];
   await provider.onMessage({ type: 'preset', id: 'inconnu' });
   assert.equal(settings['order.simple'], before);
-  settings['order.moyenne'] = ['claude:sonnet'];
-  await provider.onMessage({ type: 'set', key: 'effort', value: 'auto' });
-  assert.equal(c.posted.filter((m) => m.type === 'quota').at(-1).settings.cost, '');
-  for (const t of ['simple', 'moyenne', 'difficile']) delete settings[`order.${t}`];
+  assert.equal(c.posted.filter((m) => m.type === 'quota').at(-1).settings.cost, 'econome');
+});
+
+test('reprise des réglages d’Antonin (ordre Éco sans aiguilleur.cost, niveau libre)', async () => {
+  const { presetOrder } = require('../src/compose');
+  const eco = presetOrder('econome', { ollama: true, antigravity: true, codex: true, claude: true });
+  const origGetConfig = vscode.workspace.getConfiguration;
+  // Simule VSCodium : get('cost') renvoie le défaut du schéma, mais inspect('cost').globalValue vaut undefined.
+  vscode.workspace.getConfiguration = () => ({
+    get: (k) => (k === 'cost' && settings[k] === undefined ? 'equilibre' : settings[k]),
+    inspect: (k) => ({ defaultValue: k === 'cost' ? 'equilibre' : undefined, globalValue: settings[k] }),
+    update: async (k, v) => { settings[k] = v; },
+  });
+  try {
+    const c = await chat({
+      'agent.level': 'libre',
+      'order.simple': eco.simple,
+      'order.moyenne': eco.moyenne,
+      'order.difficile': eco.difficile,
+    });
+    await provider.onMessage({ type: 'ready' });
+    assert.equal(c.posted.filter((m) => m.type === 'quota').at(-1).settings.cost, 'econome');
+  } finally {
+    vscode.workspace.getConfiguration = origGetConfig;
+  }
 });
 
 test('une pièce déposée part avec la question ; après un échec, elle revient', async () => {

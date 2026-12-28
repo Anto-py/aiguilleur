@@ -10,8 +10,8 @@ const D = require('./delegation');
 const { editedPaths, insideProject } = require('./policy');
 const { Quota } = require('./quota');
 const { answer, NAMES } = require('./engine');
-const { USABLE, TIERS, excluded, isReply } = require('./router');
-const { ComposeEditor, presetOrder, currentPreset } = require('./compose');
+const { USABLE, TIERS, ORDER, excluded, isReply } = require('./router');
+const { ComposeEditor, PRESETS, presetOrder, profileOrder, resolveCost, sanitizeOrder, sanitizeProfiles, sameEffectiveOrder } = require('./compose');
 const { History, pickConversation, newId } = require('./history');
 
 const KEY = 'aiguilleur.ollamaKey';
@@ -20,6 +20,14 @@ const EFFORTS = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
 const PANEL = { effort: ['reasoning', EFFORTS], level: ['agent.level', ['equilibre', 'prudent', 'libre']] };
 const cfg = () => {
   const c = vscode.workspace.getConfiguration('aiguilleur');
+  const enabled = Object.fromEntries(USABLE.map((p) => [p, c.get(`${p}.enabled`) !== false]));
+  const order = Object.fromEntries(TIERS.map((t) => [t, c.get(`order.${t}`)]));
+  const profiles = sanitizeProfiles(c.get('profiles'));
+  // Si « aiguilleur.cost » n'est pas encore enregistré, on le déduit de l'ordre existant (reprise avant 0.10.2).
+  const inspected = typeof c.inspect === 'function' ? c.inspect('cost') : undefined;
+  const rawCost = inspected
+    ? (inspected.workspaceFolderValue ?? inspected.workspaceValue ?? inspected.globalValue)
+    : c.get('cost');
   return {
     claudePath: c.get('claude.path'), claudeModel: c.get('claude.model'),
     agyPath: c.get('antigravity.path'), agyModel: c.get('antigravity.model'),
@@ -31,8 +39,10 @@ const cfg = () => {
     level: PANEL.level[1].includes(c.get('agent.level')) ? c.get('agent.level') : 'equilibre',
     effort: EFFORTS.includes(c.get('reasoning')) && c.get('reasoning') !== 'auto' ? c.get('reasoning') : undefined,
     delegation: c.get('delegation.enabled') !== false,
-    enabled: Object.fromEntries(USABLE.map((p) => [p, c.get(`${p}.enabled`) !== false])),
-    order: Object.fromEntries(TIERS.map((t) => [t, c.get(`order.${t}`)])),
+    enabled,
+    order,
+    profiles,
+    cost: resolveCost({ cost: rawCost, order, profiles, enabled }),
   };
 };
 
@@ -132,14 +142,37 @@ class Chat {
     await vscode.workspace.getConfiguration('aiguilleur').update(allowed[0], value, vscode.ConfigurationTarget.Global);
     this.sendQuota();
   }
-  // Le sélecteur de coût du panneau applique les mêmes préréglages que l'éditeur d'ordre, sans brouillon.
+  // Le sélecteur de coût charge le profil mémorisé (ou ses valeurs par défaut) sans écraser les autres profils.
   async applyPreset(id) {
     const c = cfg();
-    const order = presetOrder(id, c.enabled);
-    if (!order) return this.sendQuota();
+    if (!Object.hasOwn(PRESETS, id)) return this.sendQuota();
+    const profiles = sanitizeProfiles(c.profiles);
+    const prev = c.cost;
+    const currentOrder = Object.fromEntries(TIERS.map((t) => [t, Array.isArray(c.order[t]) ? c.order[t] : ORDER[t]]));
+    const prevSaved = profileOrder(prev, { profiles, enabled: c.enabled });
+    let profilesChanged = false;
+    // Si l'ordre courant a été retouché à la main dans settings.json, on le garde dans le profil quitté.
+    if (prev && prev !== id && !sameEffectiveOrder(currentOrder, prevSaved, c.enabled)) {
+      const cleanPrev = sanitizeOrder(currentOrder);
+      if (sameEffectiveOrder(cleanPrev, presetOrder(prev, c.enabled), c.enabled)) {
+        if (profiles[prev]) { delete profiles[prev]; profilesChanged = true; }
+      } else {
+        profiles[prev] = cleanPrev;
+        profilesChanged = true;
+      }
+    }
+    const nextOrder = profileOrder(id, { profiles, enabled: c.enabled });
     const conf = vscode.workspace.getConfiguration('aiguilleur');
-    for (const tier of TIERS) await conf.update(`order.${tier}`, order[tier], vscode.ConfigurationTarget.Global);
+    this.applying = true;
+    try {
+      if (profilesChanged) await conf.update('profiles', profiles, vscode.ConfigurationTarget.Global);
+      await conf.update('cost', id, vscode.ConfigurationTarget.Global);
+      for (const tier of TIERS) await conf.update(`order.${tier}`, nextOrder[tier], vscode.ConfigurationTarget.Global);
+    } finally {
+      this.applying = false;
+    }
     this.sendQuota();
+    this.onPresetApplied?.();
   }
   askUser(call, root, provider, sub) {
     const id = ++this.askId, payload = { type: 'permission', id, provider, sub, ...describe(call, root) };
@@ -165,7 +198,7 @@ class Chat {
 <form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser un fichier)" aria-label="Question"></textarea>
 <div class="bar"><select id="who" aria-label="Service" title="IA qui répond"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
 <button type="button" id="order" class="ghost icon" title="Composer l’ordre des modèles" aria-label="Composer l’ordre des modèles"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h7M2.5 12h4.5"/><path d="M12.5 7.5v5M10.7 10.7 12.5 12.5l1.8-1.8"/></svg></button>
-<select id="cost" aria-label="Coût" title="Préréglage de coût : réécrit l’ordre des modèles des trois niveaux, comme les boutons de « Composer l’ordre des modèles ». Il efface les niveaux de réflexion posés sur les cartes, sauf ceux du préréglage."><option value="" hidden></option><option value="econome">Éco</option><option value="equilibre">Équilibré</option><option value="qualite">Max</option></select>
+<select id="cost" aria-label="Coût" title="Profil de coût : charge l’ordre des modèles mémorisé pour Éco, Équilibré ou Max. Chaque profil se modifie dans « Composer l’ordre des modèles »."><option value="econome">Éco</option><option value="equilibre">Équilibré</option><option value="qualite">Max</option></select>
 <select id="effort" aria-label="Réflexion" title="Niveau de réflexion, à partir de la prochaine question. « Auto » suit l’ordre des modèles."><option value="auto">Réfl. auto</option><option value="low">Réfl. légère</option><option value="medium">Réfl. moyenne</option><option value="high">Réfl. forte</option><option value="xhigh">Réfl. très forte</option><option value="max">Réfl. maximale</option></select>
 <select id="level" aria-label="Permissions" title="Permissions : ce que l’agent fait sans demander"><option value="equilibre">Équilibré</option><option value="prudent">Prudent</option><option value="libre">Libre (filtré)</option></select>
 <button type="button" id="pick" class="ghost icon" title="Joindre un fichier de l’ordinateur" aria-label="Joindre un fichier"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M12.5 7.5 8 12a3 3 0 0 1-4.2-4.2l5-5a2 2 0 0 1 2.8 2.8l-5 5a1 1 0 0 1-1.4-1.4L9.5 5"/></svg></button>
@@ -492,7 +525,7 @@ class Chat {
   }
   sendQuota() {
     const c = cfg();
-    this.post({ type: 'quota', status: this.quota.status(c), services: USABLE.filter((p) => c.enabled[p]), agent: agentState(c), settings: { effort: c.effort || 'auto', level: c.level, cost: currentPreset(c.order, c.enabled) } });
+    this.post({ type: 'quota', status: this.quota.status(c), services: USABLE.filter((p) => c.enabled[p]), agent: agentState(c), settings: { effort: c.effort || 'auto', level: c.level, cost: c.cost } });
   }
   show(id, items) {
     this.id = id; this.items = items;
@@ -541,12 +574,14 @@ async function activate(ctx) {
     getKey: () => ctx.secrets.get(KEY),
     getCwd: async () => { await chat.prepare(); return chat.cwd; },
     getCodexModels: (c, cwd) => A.listCodexModels({ cmd: c.codexPath, root: cwd, home: path.join(chat.store, 'codex') }),
+    onSaved: () => chat.sendQuota(),
   });
+  chat.onPresetApplied = () => compose.sync();
   const reg = (id, fn) => ctx.subscriptions.push(vscode.commands.registerCommand(id, fn));
   ctx.subscriptions.push(vscode.window.registerWebviewViewProvider('aiguilleur.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
   ctx.subscriptions.push({ dispose: () => { chat.queue = []; chat.abort?.abort(); compose.panel?.dispose?.(); } });
   ctx.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
-    if (e.affectsConfiguration('aiguilleur')) { chat.refresh(); compose.sync(); }
+    if (!chat.applying && !compose.saving && e.affectsConfiguration('aiguilleur')) { chat.refresh(); compose.sync(); }
   }));
   for (const event of ['onDidChangeWorkspaceFolders', 'onDidGrantWorkspaceTrust']) {
     const listener = vscode.workspace[event]?.(() => chat.sendQuota());

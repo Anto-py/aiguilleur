@@ -2,7 +2,7 @@
 // Tests de l'éditeur visuel d'ordre des modèles, des préréglages et du cache.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { ComposeEditor, available, presetOrder, currentPreset, sanitizeOrder, CACHE_TTL_MS } = require('../src/compose');
+const { ComposeEditor, available, presetOrder, profileOrder, currentPreset, resolveCost, sanitizeOrder, sanitizeProfiles, CACHE_TTL_MS } = require('../src/compose');
 
 test('préréglages : filtrent les services désactivés et respectent les trois profils', () => {
   const eco = presetOrder('econome', { ollama: true, antigravity: true, codex: true, claude: true });
@@ -165,14 +165,89 @@ test('ComposeEditor : met en cache les modèles et recharge seulement après TTL
   await panel.receive({ type: 'refresh-models' });
   assert.equal(calls, 2);
 
-  // Enregistrement explicite : écrit les 3 niveaux et confirme.
+  // Enregistrement explicite : écrit le profil actif, les profils personnalisés et les 3 niveaux.
   await panel.receive({ type: 'save', order: { simple: ['ollama:gemma4:31b'], moyenne: ['claude:sonnet'], difficile: ['claude:opus'] } });
+  const saved = { simple: ['ollama:gemma4:31b'], moyenne: ['claude:sonnet'], difficile: ['claude:opus'] };
   assert.deepEqual(updates, [
-    ['order.simple', ['ollama:gemma4:31b']],
-    ['order.moyenne', ['claude:sonnet']],
-    ['order.difficile', ['claude:opus']],
+    ['cost', 'equilibre'],
+    ['profiles', { equilibre: saved }],
+    ['order.simple', saved.simple],
+    ['order.moyenne', saved.moyenne],
+    ['order.difficile', saved.difficile],
   ]);
   assert.equal(panel.posted.at(-1).type, 'saved');
+  assert.equal(panel.posted.at(-1).cost, 'equilibre');
+});
+
+test('profils de coût : résout le profil actif, mémorise plusieurs profils et réinitialise proprement', async () => {
+  const all = { ollama: true, antigravity: true, codex: true, claude: true };
+  // Sans cost enregistré (reprise avant 0.10.2), reconnaît Éco à partir de l'ordre existant.
+  assert.equal(resolveCost({ order: presetOrder('econome', all), enabled: all }), 'econome');
+  // Un ordre personnalisé sans cost retombe sur Équilibré.
+  assert.equal(resolveCost({ order: { simple: ['codex'], moyenne: ['codex'], difficile: ['codex'] }, enabled: all }), 'equilibre');
+  // Un cost explicite l'emporte même si l'ordre a été modifié à la main.
+  assert.equal(resolveCost({ cost: 'qualite', order: { simple: ['codex'], moyenne: ['codex'], difficile: ['codex'] }, enabled: all }), 'qualite');
+
+  // profileOrder retourne l'ordre sauvegardé quand le profil est personnalisé, sinon le défaut.
+  const customEco = { simple: ['claude:haiku'], moyenne: ['codex'], difficile: ['claude:sonnet'] };
+  assert.deepEqual(profileOrder('econome', { profiles: { econome: customEco }, enabled: all }), customEco);
+  assert.deepEqual(profileOrder('qualite', { profiles: { econome: customEco }, enabled: all }), presetOrder('qualite', all));
+  assert.deepEqual(sanitizeProfiles({ econome: customEco, inconnu: { simple: ['codex'] } }), { econome: customEco });
+
+  // ComposeEditor : enregistre plusieurs profils modifiés et retire celui réinitialisé au défaut.
+  const store = {
+    cost: 'econome',
+    profiles: { econome: customEco },
+    'order.simple': customEco.simple,
+    'order.moyenne': customEco.moyenne,
+    'order.difficile': customEco.difficile,
+  };
+  let panel;
+  const vscode = {
+    ViewColumn: { One: 1 },
+    ConfigurationTarget: { Global: 1 },
+    Uri: { joinPath: (...p) => p.join('/') },
+    workspace: { getConfiguration: () => ({ update: async (k, v) => { store[k] = v; } }) },
+    window: {
+      createWebviewPanel: () => {
+        let onMsg;
+        panel = {
+          posted: [],
+          webview: { cspSource: '', asWebviewUri: String, postMessage: (m) => panel.posted.push(m), onDidReceiveMessage: (fn) => { onMsg = fn; } },
+          onDidDispose() {},
+          receive: (m) => onMsg(m),
+        };
+        return panel;
+      },
+    },
+  };
+  const editor = new ComposeEditor({
+    vscode, ctx: { extensionUri: '/ext' },
+    P: { listOllamaModels: async () => [], listAntigravityModels: async () => [] },
+    getConfig: () => ({
+      enabled: all, cost: store.cost, profiles: store.profiles,
+      order: { simple: store['order.simple'], moyenne: store['order.moyenne'], difficile: store['order.difficile'] },
+      prices: {}, small: 'gemma4:31b', large: 'deepseek-v4-pro', agyPath: 'agy', codexPath: 'codex',
+    }),
+    getStatus: () => ({}), getKey: async () => '', getCwd: async () => '/tmp', getCodexModels: async () => [],
+  });
+  await editor.open();
+  await panel.receive({ type: 'ready' });
+  const initial = panel.posted.find((m) => m.type === 'state');
+  assert.equal(initial.cost, 'econome');
+  assert.deepEqual(initial.presets.find((p) => p.id === 'econome').order, customEco);
+
+  const customMax = { simple: ['claude:sonnet'], moyenne: ['claude:opus'], difficile: ['claude:opus', 'codex'] };
+  // Réinitialise Éco au défaut tout en enregistrant un Max personnalisé et actif.
+  await panel.receive({
+    type: 'save',
+    cost: 'qualite',
+    order: customMax,
+    profiles: { econome: presetOrder('econome', all), qualite: customMax },
+  });
+  assert.equal(store.cost, 'qualite');
+  assert.deepEqual(store.profiles, { qualite: customMax });
+  assert.deepEqual(store['order.difficile'], ['claude:opus', 'codex']);
 });
 
 test('réflexion : écrite dans l’entrée pour Claude et Codex, transmise à l’IA choisie', async () => {
