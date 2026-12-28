@@ -16,9 +16,11 @@ function trim(messages, max = 60000) {
 }
 
 // ask(step, onText) appelle le service ; emit(event) informe l'interface.
-async function answer({ messages, text, attachedChars, previousTier, forced, minTier, status, reserve, order, enabled, ask, decide, onLimit, emit }) {
+async function answer({ messages, text, attachedChars, previousTier, forced, minTier, resume, status, reserve, order, enabled, ask, decide, onLimit, emit }) {
   let { tier, reasons } = classify(text, { attachedChars, previousTier });
-  if (decide && !forced && !minTier) {
+  // Reprise après interruption : même niveau, et une autre IA que celle qui s'est arrêtée.
+  if (resume) { tier = resume.tier || tier; reasons = ['reprise après interruption']; }
+  if (decide && !forced && !minTier && !resume) {
     emit({ type: 'deciding' });
     try { ({ tier, reasons } = await decide()); } catch (e) { reasons = [...reasons, `règles locales, modèle de décision indisponible : ${e.name === 'TimeoutError' ? 'trop lent' : e.message}`]; }
   }
@@ -32,12 +34,19 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
     steps = [{ provider: forced, model, size: tier === 'simple' ? 'small' : 'large' }]; reasons = ['choix manuel'];
   }
   else ({ steps, notes } = plan(tier, status, reserve, prefs));
+  const without = forced ? undefined : resume?.exclude;
+  if (without) {
+    steps = steps.filter((s) => s.provider !== without);
+    if (!steps.length) throw new Error(`Aucune autre IA que ${NAMES[without]} n'est disponible pour reprendre : choisis-en une dans la liste du bas.`);
+  }
   const kept = trim(messages);
   // Une image, un PDF ou un fichier non textuel, dans la question ou l'historique renvoyé, demande Claude.
   const vision = messages[messages.length - 1].media?.length ? 'question' : kept.some((m) => m.media?.length) ? 'history' : undefined;
   if (vision && forced && forced !== 'claude') {
     if (vision === 'question') throw new Error('Cette pièce jointe n’est lue que par Claude Code : choisis « Auto » ou « Claude Code », ou retire-la.');
     notes = [`${NAMES[forced]} ne voit pas les images, PDF et fichiers non textuels envoyés plus tôt.`];
+  } else if (vision === 'history' && without === 'claude') {
+    notes = [...notes, 'L’IA qui reprend ne voit pas les images, PDF et fichiers non textuels envoyés plus tôt.'];
   } else if (vision && !forced) {
     if (enabled?.claude === false) throw new Error('Cette pièce jointe n’est lue que par Claude Code, qui est désactivé.');
     const claude = steps.filter((s) => s.provider === 'claude');

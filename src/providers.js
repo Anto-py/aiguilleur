@@ -9,7 +9,7 @@ const path = require('path');
 const { limitFamily } = require('./quota');
 
 const WIN = process.platform === 'win32';
-const SYSTEM = 'Tu es un assistant de programmation dans un chat. Reponds dans la langue de la question, directement et en Markdown. Tu ne modifies aucun fichier et ne lances aucune commande : tu proposes du code a copier.';
+const SYSTEM = 'Tu es un assistant dans un chat, surtout pour le code et les fichiers d’un projet. Réponds dans la langue de la question, directement et en Markdown. Tu ne modifies aucun fichier et ne lances aucune commande : tu proposes ce qu’il faut copier ou faire.';
 const LIMIT = /(usage|rate|session|weekly|5-hour|spend\w*|monthly) limit|limit reached|hit your .{0,40}limit|quota (reached|exceeded|exhausted)|resource.?exhausted|insufficient (credits|balance)|out of credits|\b429\b/i;
 const AUTH = /authentication error|not signed in|not logged in|please run \/login|authentication required|unauthorized|not signed in|invalid api key/i;
 
@@ -262,11 +262,11 @@ async function decideTier({ text, attached, previousQuestion, previousTier, mode
     method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, limit]) : limit,
     headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
     body: JSON.stringify({ model, state, questions: { tier: { type: 'choice',
-      instructions: 'How capable must an AI model be to answer `question` correctly? Judge the reasoning needed, not the length. If it only makes sense as a follow-up, take the previous question into account.',
+      instructions: 'How capable must an AI model be to handle `question` correctly? Judge the nature of the work and what a mistake would cost, not the wording or the length. Judge the request itself: a cosmetic change in a project that has a database does not touch data, while adding a saved field does, even if no database is mentioned. If it only makes sense as a follow-up, take the previous question into account.',
       criteria: {
-        simple: 'A small model is enough: definition, translation, syntax reminder, rewording, small talk, well-known fact.',
-        moyenne: 'Needs a competent model: write or explain an ordinary function, a routine fix, a usual comparison.',
-        difficile: 'Needs the best model: architecture, subtle bug, concurrency, security, proof, large refactoring, multi-step reasoning, or a short question with a deep or counter-intuitive answer.',
+        simple: 'A small model is enough: a factual or definition question, translation, rewording, small talk; moving, renaming or sorting files, creating folders.',
+        moyenne: 'Needs a competent model: keeping files up to date, writing or fixing code that does not touch stored data, explaining or comparing.',
+        difficile: 'Needs the best model: designing a software project; anything touching data (database, schema, migration, saving or deleting records); an unexplained failure; security, user login, payment, deployment; proof, large refactoring, or a short question with a deep or counter-intuitive answer.',
       } } } }),
   });
   if (!res.ok) throw new ProviderError('error', `Ollama ${res.status}`);

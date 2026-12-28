@@ -59,7 +59,7 @@ async function chat(changes, fail = []) {
 }
 
 test('Ollama désactivé : ni réponse, ni modèle de décision', async () => {
-  const c = await chat({ 'ollama.enabled': false, 'order.simple': ['ollama', 'claude'] });
+  const c = await chat({ 'ollama.enabled': false, 'order.moyenne': ['ollama', 'claude'] });
   await c.ask();
   assert.ok(!c.calls.includes('ollama'));
   assert.ok(!c.calls.includes('décision'));
@@ -251,4 +251,52 @@ test('sans dossier, Codex répond en chat : tout ce qu’il demande est refusé'
   await c.ask();
   assert.equal(seen.level, 'chat');
   assert.equal(await seen.onPermission({ kind: 'edit' }), false);
+});
+
+async function interrupted(changes = {}) {
+  const c = await agentChat(async () => {
+    throw Object.assign(new Error('panne'), { kind: 'error', acted: true, changed: ['a.txt'], actions: ['npm i : résultat inconnu'], text: 'début' });
+  }, changes);
+  await c.ask();
+  const items = () => c.posted.filter((m) => m.type === 'load').at(-1).items;
+  return { ...c, items, resume: (forced) => provider.onMessage({ type: 'continue', forced }) };
+}
+
+test('continuer : une autre IA reprend, au même niveau, avec ce qui a été fait', async () => {
+  const c = await interrupted();
+  let seen;
+  A.askAntigravityAgent = async (o) => { seen = o.messages; return { text: 'fini', model: 'faux', agent: true }; };
+  c.calls.length = 0;
+  await c.resume('');
+  const sent = seen.map((m) => m.content).join('\n');
+  for (const part of ['question', 'début', 'a.txt', 'npm i : résultat inconnu', 'Claude Code', 'vérifier leur état réel']) assert.ok(sent.includes(part), part);
+  assert.ok(!c.calls.includes('décision'), 'le niveau est repris, pas rejugé');
+  const done = c.posted.filter((m) => m.type === 'done').at(-1).item;
+  assert.deepEqual([done.provider, done.tier], ['antigravity', 'difficile']);
+});
+
+test('continuer en choisissant la même IA : elle est acceptée', async () => {
+  const c = await interrupted();
+  let again = false;
+  A.askClaudeAgent = async () => { again = true; return { text: 'fini', model: 'opus', agent: true }; };
+  await c.resume('claude');
+  assert.ok(again);
+});
+
+test('continuer sans autre IA : un message, et la réponse interrompue reste', async () => {
+  const c = await interrupted({ 'order.difficile': ['claude:opus'] });
+  await c.resume('');
+  const error = c.posted.filter((m) => m.type === 'error').at(-1);
+  assert.match(error.text, /Aucune autre IA/);
+  assert.equal(error.restore, undefined);
+  assert.equal(c.items().length, 2);
+  assert.ok(c.items()[1].interrupted);
+});
+
+test('continuer ne fait rien après une réponse normale', async () => {
+  const c = await chat({});
+  await c.ask();
+  c.posted.length = 0;
+  await provider.onMessage({ type: 'continue', forced: '' });
+  assert.deepEqual(c.posted, []);
 });

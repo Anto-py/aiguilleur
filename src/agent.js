@@ -107,6 +107,8 @@ async function choose({ call, sessionId, config }, { model, effort, onNote }) {
   return used;
 }
 
+const WRITES = ['edit', 'delete', 'move', 'execute'];
+
 // Une session ACP, une question. spec : start() lance le programme, meta accompagne la session,
 // configure() règle modèle et mode et renvoie { model, modes } (les modes tolérés ensuite).
 async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText, onTool = () => {}, onPermission, onQuota = () => {}, onContext = () => {} }) {
@@ -114,6 +116,14 @@ async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText
   const child = spec.start();
   let text = '', gap = false, sessionId, acted = false, refused = false, pending = 0, timer, context, modes;
   const calls = new Map(), changed = new Set();
+  const granted = new Set(), denied = new Set(), unanswered = new Set();
+  // Ce que l'agent a tenté, pour le transmettre à l'IA qui reprendrait après une interruption.
+  const journal = () => [...calls].filter(([id, c]) => WRITES.includes(c.kind) || granted.has(id) || denied.has(id) || unanswered.has(id))
+    .slice(-40).map(([id, c]) => {
+      const what = c.rawInput?.command || c.title || c.kind || 'action';
+      const fate = unanswered.has(id) ? 'pas exécuté, arrêt avant la réponse à la demande' : denied.has(id) ? 'refusé' : c.status === 'completed' ? 'fait' : c.status === 'failed' ? 'échoué' : 'résultat inconnu';
+      return `${String(what).replace(/\s+/g, ' ').slice(0, 200)} : ${fate}`;
+    });
   let agent;
   const stop = (error) => { agent.fail(error); P.kill(child); };
   // Le délai ne court pas pendant qu'on attend ta réponse.
@@ -125,7 +135,7 @@ async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText
     const call = normalize({ ...calls.get(update.toolCallId), ...Object.fromEntries(Object.entries(update).filter(([, v]) => v !== undefined && v !== null)) });
     calls.set(update.toolCallId, call);
     if (call.status !== 'completed') return;
-    if (['edit', 'delete', 'move', 'execute'].includes(call.kind)) acted = true;
+    if (WRITES.includes(call.kind)) acted = true;
     if (['edit', 'delete', 'move'].includes(call.kind)) {
       for (const l of [...(call.locations || []), ...(call.content || []).filter((c) => c.type === 'diff')]) {
         if (l.path) changed.add(path.relative(root, l.path) || l.path);
@@ -152,11 +162,16 @@ async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText
     },
     async onPermission(request) {
       const call = normalize({ ...calls.get(request.toolCallId), ...request });
-      if (autoAllow(call, { level, root })) { acted = true; return true; }
+      // Une demande peut arriver avant que l'appel ait été annoncé.
+      calls.set(call.toolCallId, { ...call, status: calls.get(call.toolCallId)?.status });
+      if (autoAllow(call, { level, root })) { acted = true; granted.add(call.toolCallId); return true; }
       pending++; clearTimeout(timer);
+      unanswered.add(call.toolCallId);
       try {
         const allowed = await onPermission(call);
         if (allowed) acted = true; else refused = true;
+        // « Arrêter » ferme la demande : ce n'est pas un refus, l'IA qui reprendra pourra la refaire.
+        if (allowed || !signal?.aborted) { unanswered.delete(call.toolCallId); (allowed ? granted : denied).add(call.toolCallId); }
         return allowed;
       } finally { pending--; arm(); }
     },
@@ -183,7 +198,7 @@ async function runAgent(spec, { messages, root, level, signal, timeoutMs, onText
   } catch (e) {
     const error = toProviderError(e);
     // Après une action, pas de relais automatique : on s'arrête et on montre ce qui a changé.
-    if (acted) Object.assign(error, { acted, changed: [...changed], text });
+    if (acted) Object.assign(error, { acted, changed: [...changed], actions: journal(), text });
     throw error;
   } finally {
     clearTimeout(timer);

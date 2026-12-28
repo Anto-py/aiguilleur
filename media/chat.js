@@ -63,15 +63,20 @@ function add(it) {
   if (it.role === 'user') { const u = el('div', 'user', it.text); const joined = it.files || (it.file ? [it.file] : []); if (joined.length) u.append(el('small', '', 'Joint : ' + joined.map((f) => f.name).join(', '))); log.append(u); return; }
   const b = el('div', 'bot'); head(b, it); b.append(markdown(it.text));
   if (it.changed?.length) b.append(el('div', 'changed', 'Fichiers modifiés : ' + it.changed.join(', ')));
+  if (it.actions?.length) b.append(el('div', 'tool', it.actions.join('\n')));
   if (it.acted) b.dataset.acted = '1';
+  if (it.interrupted) b.dataset.interrupted = '1';
   log.append(b);
 }
 function retryButton() {
   log.querySelectorAll('.retry').forEach((b) => b.remove());
-  const last = log.lastElementChild;
-  if (busy || !last?.classList.contains('bot') || last.dataset.acted) return;
-  const b = el('button', 'ghost retry', 'Relancer avec plus fort'); b.type = 'button';
-  b.onclick = () => vs.postMessage({ type: 'retry' });
+  // Un message d'erreur affiché sous la réponse ne doit pas faire disparaître le bouton.
+  const last = [...log.querySelectorAll(':scope > .bot, :scope > .user')].at(-1);
+  const resume = last?.dataset.interrupted;
+  if (busy || !last?.classList.contains('bot') || (last.dataset.acted && !resume)) return;
+  const b = el('button', 'ghost retry', resume ? 'Continuer' : 'Relancer avec plus fort'); b.type = 'button';
+  if (resume) b.title = 'En « Auto », une autre IA reprend. Pour l’imposer, choisis-la dans la liste du bas.';
+  b.onclick = () => vs.postMessage(resume ? { type: 'continue', forced: $('who').value } : { type: 'retry' });
   last.append(b);
 }
 const bottom = () => { log.scrollTop = log.scrollHeight; };

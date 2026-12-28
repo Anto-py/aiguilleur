@@ -23,41 +23,48 @@ const family = (model) => /opus|sonnet/i.exec(model || '')?.[0].toLowerCase();
 const excluded = (provider, model) => provider === 'antigravity' && /^claude/i.test(model || '');
 const label = ({ provider, model }) => (model ? `${provider} (${model})` : provider);
 
+// La grille (décidée le 2026-12-28) classe la nature du travail et ce que coûterait une erreur.
+// Ces règles ne voient que des mots : elles servent quand le modèle de décision ne répond pas.
 const HARD = [
-  [/architect|conception (d|g)|system design/, 'architecture'],
-  [/refactor|refonte|réécri(s|re|ture)|migr(er|ation|ate)/, 'refonte ou migration'],
-  [/concurren|deadlock|interblocage|race condition|thread|asynchron/, 'concurrence'],
-  [/sécurité|security|vulnérab|vulnerab|chiffrement|encrypt/, 'sécurité'],
-  [/optimis|optimiz|performance|complexité|complexity/, 'optimisation'],
-  [/débog|debug|stack ?trace|segfault|memory leak|fuite mémoire|ne (marche|fonctionne) (pas|plus)/, 'débogage'],
-  [/démontre|preuve|prove |théorème|theorem/, 'raisonnement formel'],
-  [/étape par étape|step by step|plan détaillé|compare.+(avantages|trade-?offs)/, 'raisonnement en étapes'],
+  [/architect|system design|(concevoir|conçois|conception).{0,40}(projet|appli|site\b|système|logiciel|outil|extension|code)|(je veux|crée\p{L}*|développe\p{L}*|construi\p{L}*|build|create).{0,20}(une|un|an?) (nouvelle |nouveau |new )?(appli\p{L}*|app\b|site\b|extension|logiciel|api\b)/u, 'conception'],
+  [/base de donn|\bbdd\b|database|\bsql\b|sqlite|postgres|mysql|mongo|drizzle|prisma|supabase|firebase|schéma|schema|migr(er|e[sz]?\b|ons\b|ation|ate)|\btables?\b(?! des matières)|(ajout|supprim|renomm)\p{L}* (un|une|le|la|des|les) (champs?|colonnes?)|enregistr\p{L}*.{0,30}\b(en base|formulaire|inscriptions?|réservations?|données)|(champ|formulaire)\b.{0,60}\benregistr/u, 'touche aux données'],
+  [/(supprim|efface|vide[rz]?\b|purge|écrase)\p{L}*.{0,40}(données|comptes?\b|inscriptions?|enregistrements?|utilisateurs?|historique)/u, 'suppression de données'],
+  [/débog|debug|stack ?trace|segfault|memory leak|fuite mémoire|\bbugs?\b|plante|ne [^.?!]{0,40}(marche|fonctionne|s'affiche|se lance|démarre|s'enregistre)\p{L}* (pas|plus)|(marche|fonctionne)\p{L}* (pas|plus)|pourquoi.{0,80}(perd|disparaî|échoue|bloque|erreur)/u, 'panne à expliquer'],
+  [/sécurité(?! (sociale|routière|d'emploi))|security|vulnérab|vulnerab|chiffrement|chiffrer|encrypt|authentif|oauth|mot de passe|password|\blogin\b|connexion des utilisateurs|paiement|payment|mollie|stripe/u, 'sécurité, connexion ou paiement'],
+  [/déploi|déploy|deploy|coolify|mise en (production|ligne)/u, 'déploiement'],
+  [/refactor|refonte|réécri\p{L}*.{0,30}(code|module|appli|projet|classe|fonction)/u, 'refonte'],
+  [/deadlock|interblocage|race condition|accès concurrents?|concurrency|\bthreads?\b/u, 'concurrence'],
+  [/optimis|optimiz|performance|complexité|complexity/u, 'optimisation'],
+  [/démontre|\bpreuve|\bprove\b|théorème|theorem/u, 'raisonnement formel'],
+  [/étape par étape|step by step|plan détaillé|compare.+(avantages|trade-?offs)/u, 'raisonnement en étapes'],
 ];
-const EASY = /^(bonjour|salut|hello|merci|thanks)\b|tradui|translate|c'est quoi|qu'est[- ]ce qu|what is|définition|define|synta(xe|x)\b|renomm|rename|commit message|message de commit|orthographe|typo|résume|summari/;
+// Simple : il faut le reconnaître. Tout le reste est au moins moyen.
+const EASY = [
+  [/^(bonjour|salut|hello|merci|thanks|ok merci)(?!\p{L})/u, 'politesse'],
+  [/tradui|translate|orthographe|typo\b|reformul|résume|summari|synta(xe|x)\b|commit message|message de commit/u, 'demande courante'],
+  [/^(peux-tu |tu peux |merci de )?(déplace|range|renomme|classe|trie|copie)\p{L}*(?!\p{L})(?!.*(\bpuis\b| et (ajoute|modifie|corrige|écris)))|^(peux-tu |tu peux |merci de )?(crée|créer|ajoute)\p{L}* (un|le|des|les) (nouveaux? )?(sous-)?(dossiers?|répertoires?)(?!.*(\bpuis\b| et (ajoute|modifie|corrige|écris)))/u, 'rangement'],
+];
+// Une question de définition reste simple même si elle porte sur un sujet délicat. « Mon », « ce » : c'est un cas à traiter.
+const DEFINITION = /^(c'est quoi|qu'est[- ]ce qu\p{L}*|what is|define|définis|définition d\p{L}*|que (veut dire|signifie))(?!\p{L})(?!.*(?<!\p{L})(mon|ma|mes|ce|cet|cette|ces|my|this)(?!\p{L}))/u;
 
 function classify(text, opts = {}) {
-  const t = String(text).toLowerCase().replace(/’/g, "'");
+  const t = String(text).toLowerCase().replace(/’/g, "'").trim();
   const reasons = [];
-  let score = 0;
-  let hard = 0;
-  for (const [re, label] of HARD) if (re.test(t)) { hard++; reasons.push(label); }
-  score += hard * 2;
   const size = t.length + (opts.attachedChars || 0);
-  if (size > 6000) { score += 2; reasons.push('contexte long'); }
-  else if (size > 800) { score += 1; reasons.push('contexte moyen'); }
-  if (/```/.test(t) || opts.attachedChars) { score += 1; reasons.push('contient du code'); }
-  else if (/(?<!\p{L})(écris|écrire|code|coder|implémente\p{L}*|génère|générer|crée|créer|write|implement|create|build)(?!\p{L})/u.test(t)) { score += 1; reasons.push('production demandée'); }
-  if ((t.match(/\?/g) || []).length > 2) { score += 1; reasons.push('plusieurs questions'); }
-  const easy = EASY.test(t);
-  if (easy && !hard) { score -= 1; reasons.push('demande courante'); }
-
-  let level = score >= 3 ? 2 : score >= 1 ? 1 : 0;
+  const definition = t.length < 200 && !opts.attachedChars && DEFINITION.test(t);
+  const hard = definition ? [] : HARD.filter(([re]) => re.test(t)).map(([, label]) => label);
+  const easy = definition ? 'définition' : EASY.find(([re]) => re.test(t))?.[1];
+  let level = hard.length ? 2 : easy && (t.match(/\?/g) || []).length <= 2 ? 0 : 1;
+  reasons.push(...hard);
+  if (level === 0) reasons.push(easy);
+  if (opts.attachedChars || /```/.test(t)) reasons.push('contient du code');
+  if (size > 6000 && level < 2) { level++; reasons.push('contexte long'); }
   // « et pourquoi ? » après une question dure reste une question dure.
   if (!easy && opts.previousTier && t.length < 120) {
     const prev = TIERS.indexOf(opts.previousTier);
     if (prev > level) { level = prev; reasons.push('suite de la question précédente'); }
   }
-  if (!reasons.length) reasons.push('question courte');
+  if (!reasons.length) reasons.push('par prudence');
   return { tier: TIERS[level], reasons };
 }
 

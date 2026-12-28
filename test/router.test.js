@@ -10,15 +10,29 @@ test('une demande courante est simple', () => {
   assert.equal(classify('bonjour').tier, 'simple');
 });
 
-test('un seul mot difficile donne une tâche moyenne', () => {
-  assert.equal(classify('parlons de sécurité').tier, 'moyenne');
-});
+// La grille décidée le 2026-12-28.
+const GRID = {
+  simple: ['C’est quoi un service worker ?', 'Qu’est-ce que le chiffrement ?', 'Déplace les images dans un dossier media',
+    'Renomme ce fichier en notes.md', 'Crée un dossier archives', 'Traduis cette phrase', 'Reformule ce titre'],
+  moyenne: ['Mets à jour le journal avec la séance d’aujourd’hui', 'Ajoute un bouton pour exporter la liste',
+    'Change la couleur du titre', 'Compare les deux fichiers', 'Explique la sécurité sociale à mes élèves',
+    'Can you approve this wording?', 'Prépare une séquence de 4 heures sur le budget familial avec évaluation critériée',
+    'Range les fichiers puis modifie le script'],
+  difficile: ['Je veux concevoir une application de réservation de matériel', 'Ajoute une table réservations à la base de données',
+    'Ajoute un champ date au formulaire et enregistre-le', 'Pourquoi mon application perd des inscriptions ?',
+    'Supprime les comptes inactifs', 'Ajoute la connexion des utilisateurs', 'Déploie le site sur Coolify',
+    'Le bouton ne fonctionne plus', 'C’est quoi ce bug ?'],
+};
+for (const [tier, asks] of Object.entries(GRID)) {
+  test(`grille : ${tier}`, () => { for (const text of asks) assert.equal(classify(text).tier, tier, text); });
+}
 
 test('un bug de concurrence avec du code à produire est difficile', () => {
   assert.equal(classify("J'ai un deadlock dans mon code").tier, 'difficile');
 });
 
-test('le code joint compte, et un long contexte davantage', () => {
+test('dans le doute, moyenne ; un long contexte monte d’un niveau', () => {
+  assert.equal(classify('regarde').tier, 'moyenne');
   assert.equal(classify('regarde', { attachedChars: 100 }).tier, 'moyenne');
   assert.equal(classify('regarde', { attachedChars: 7000 }).tier, 'difficile');
 });
@@ -71,17 +85,6 @@ test('tous les services bloqués : aucun essai', () => {
 test('relancer monte d’un niveau sans dépasser « difficile »', () => {
   assert.equal(stronger('simple'), 'moyenne');
   assert.equal(stronger('difficile'), 'difficile');
-});
-
-// Défauts constatés le 2026-12-28, à corriger à l'étape 7 du plan.
-test('« sécurité sociale » ne relève pas de la sécurité informatique', { todo: true }, () => {
-  assert.ok(!classify('Explique la sécurité sociale à mes élèves').reasons.includes('sécurité'));
-});
-test('« approve » n’est pas une démonstration', { todo: true }, () => {
-  assert.ok(!classify('Can you approve this wording?').reasons.includes('raisonnement formel'));
-});
-test("préparer une séquence de cours n'est pas une tâche simple", { todo: true }, () => {
-  assert.notEqual(classify('Prépare une séquence de 4 heures sur le budget familial avec évaluation critériée').tier, 'simple');
 });
 
 const entries = (p) => p.steps.map((s) => (s.model ? `${s.provider}:${s.model}` : s.provider));

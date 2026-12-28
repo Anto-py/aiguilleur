@@ -17,6 +17,7 @@ async function prompt(id, text) {
   if (text.includes('attends')) return;
   if (text.includes('mode')) return update({ sessionUpdate: 'current_mode_update', currentModeId: 'bypassPermissions' });
   if (text.includes('quota seul')) return quota(id);
+  if (text.includes('deux temps')) update({ sessionUpdate: 'tool_call', toolCallId: 't0', kind: 'edit', title: 'Write b.txt', locations: [{ path: `${cwd}/b.txt` }], status: 'completed' });
   const edit = text.includes('écrit');
   const call = text.includes('à la agy') ? { toolCallId: 't1', kind: 'execute', title: 'touch y', rawInput: { CommandLine: 'touch y' } } : edit
     ? { toolCallId: 't1', kind: 'edit', title: 'Write a.txt', locations: [{ path: `${cwd}/a.txt` }], rawInput: { file_path: `${cwd}/a.txt` } }

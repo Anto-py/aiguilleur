@@ -21,7 +21,15 @@ Un service non configuré est simplement sauté.
 
 Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`. La commande « Aiguilleur : Composer l'ordre des modèles » les compose à partir des modèles disponibles. Un interrupteur par IA (`aiguilleur.*.enabled`) ; désactiver Ollama coupe aussi le modèle de décision. Les modèles Claude d'Antigravity sont écartés.
 
-La difficulté est jugée par **Clef**, un modèle de décision sur Ollama Cloud. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Pour n'utiliser que les règles : réglage `aiguilleur.decision.mode` sur `regles`.
+| Niveau | Demandes |
+|---|---|
+| Simple | question de fait ou de définition ; traduire, reformuler ; déplacer, renommer, créer des dossiers |
+| Moyenne | tenir des fichiers à jour ; coder sans toucher aux données ; expliquer ou comparer |
+| Difficile | concevoir un projet ; toucher aux données ; panne inexpliquée ; sécurité, connexion, paiement, déploiement |
+
+Les règles locales ne voient que des mots : sans Clef, une demande qu'elles ne reconnaissent pas est classée moyenne, même si elle est difficile. « Relancer avec plus fort » monte d'un niveau.
+
+La difficulté est jugée par **Clef**, un modèle de décision sur Ollama Cloud. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Le modèle se choisit dans le réglage `aiguilleur.decision.model` (`clef-2` par défaut, ou `clef`). Pour n'utiliser que les règles : réglage `aiguilleur.decision.mode` sur `regles`.
 
 Un service qui a atteint sa limite est écarté jusqu'à sa remise à zéro (une heure si la date est inconnue). Sous 10 % restants, il passe en dernier. 
 
@@ -48,7 +56,8 @@ Avec un dossier ouvert et approuvé, l'IA choisie agit sur ses fichiers.
 - Claude ignore tes règles « toujours autoriser » ; tes interdictions restent. Hors mode libre, chaque appel MCP est demandé.
 - Les hooks s'exécutent sans demander : n'approuve que des dossiers de confiance.
 - Chaque question ouvre une nouvelle session : l'agent reçoit l'historique du chat et relit les fichiers.
-- Interrompu après avoir agi, l'agent ne passe pas le relais : il montre ce qui a changé.
+- Interrompu après avoir agi, l'agent ne passe pas le relais : il montre les fichiers modifiés, les commandes et leur sort, puis propose **Continuer**.
+- **Continuer** : en « Auto », une autre IA reprend au même niveau ; la liste du bas permet d'en imposer une. Elle reçoit ce qui a été fait, avec la consigne de vérifier avant d'agir. Vérifie quand même le résultat (`git diff`).
 
 ## En bas du panneau
 

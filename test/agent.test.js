@@ -122,6 +122,18 @@ test('quota épuisé après une modification : l’erreur dit ce qui a changé',
   const { error } = await run('écrit puis quota');
   assert.equal(error.acted, true);
   assert.deepEqual(error.changed, ['a.txt']);
+  assert.deepEqual(error.actions, ['Write a.txt : fait']);
+});
+
+test('quota épuisé après une commande : elle est notée pour l’IA qui reprendra', async () => {
+  const { error } = await run('commande puis quota', { allow: true });
+  assert.deepEqual(error.actions, ['rm x : fait']);
+});
+
+test('arrêté pendant une demande : la commande n’est pas notée comme refusée', async () => {
+  const stop = new AbortController();
+  const { error } = await run('deux temps', { signal: stop.signal, onPermission: async () => { stop.abort(); return false; } });
+  assert.deepEqual(error.actions, ['Write b.txt : fait', 'rm x : pas exécuté, arrêt avant la réponse à la demande']);
 });
 
 test('l’agent qui change de mode est arrêté', async () => {

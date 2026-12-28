@@ -8,7 +8,7 @@ const P = require('./providers');
 const A = require('./agent');
 const { editedPaths, insideProject } = require('./policy');
 const { Quota } = require('./quota');
-const { answer } = require('./engine');
+const { answer, NAMES } = require('./engine');
 const { USABLE, TIERS, excluded } = require('./router');
 const { composeOrder } = require('./compose');
 
@@ -48,6 +48,12 @@ function agentState(c) {
   if (!dir) return { state: 'nofolder' };
   return { state: vscode.workspace.isTrusted === false ? 'untrusted' : 'active', folder: path.basename(dir) };
 }
+
+const RESUME = 'Continuer la tâche interrompue.';
+// Ce que reçoit l'IA qui reprend. Les fichiers et actions de la précédente figurent dans l'historique.
+const handoff = (name) => `Un autre agent (${name}) a été interrompu avant d'avoir fini la demande ci-dessus. Termine-la à sa place.
+Avant d'agir, lis les fichiers concernés pour vérifier leur état réel : ne refais pas ce qui est fait et n'annule rien.
+Une action au résultat inconnu a pu aboutir : vérifie avant de la relancer. Une action refusée reste refusée.`;
 
 // Ce que l'interface montre avant que tu répondes.
 function describe(call, root) {
@@ -136,6 +142,7 @@ class Chat {
     else if (m.type === 'trust') await vscode.commands.executeCommand('workbench.trust.manage');
     else if (m.type === 'ask') await this.ask(m);
     else if (m.type === 'retry') await this.retry();
+    else if (m.type === 'continue') await this.resume(m.forced);
     else if (m.type === 'stop') this.abort?.abort();
     else if (m.type === 'attach') this.attach();
     else if (m.type === 'pick') await this.pick();
@@ -173,6 +180,13 @@ class Chat {
     await this.run({ minTier: last.tier });
   }
 
+  async resume(forced) {
+    if (this.abort || !this.items[this.items.length - 1]?.interrupted) return;
+    this.items.push({ role: 'user', text: RESUME, handoff: true });
+    this.post({ type: 'load', items: this.items });
+    await this.run({ forced });
+  }
+
   async run({ forced, minTier }) {
     const c = cfg();
     const abort = (this.abort = new AbortController());
@@ -181,9 +195,12 @@ class Chat {
     const user = this.items[this.items.length - 1];
     const prev = this.items.slice(0, -1).reverse().find((i) => i.role === 'assistant');
     const prevUser = this.items.slice(0, -1).reverse().find((i) => i.role === 'user');
-    const messages = this.items.map((i) => {
+    const stopped = user.handoff ? this.items[this.items.length - 2] : undefined;
+    const messages = this.items.map((i, n) => {
       const files = F.piecesOf(i);
-      const content = [i.text, ...files.map(F.describePiece), ...(i.changed?.length ? [`[Fichiers modifiés par l'agent : ${i.changed.join(', ')}]`] : [])].join('\n\n');
+      const content = [i.handoff ? handoff(NAMES[this.items[n - 1].provider]) : i.text, ...files.map(F.describePiece),
+        ...(i.changed?.length ? [`[Fichiers modifiés par l'agent : ${i.changed.join(', ')}]`] : []),
+        ...(i.actions?.length ? [`[Actions de l'agent :\n${i.actions.join('\n')}]`] : [])].join('\n\n');
       return { role: i.role, content, media: F.mediaOf(files) };
     });
     const texts = F.piecesOf(user).filter((f) => f.kind === 'text');
@@ -193,7 +210,7 @@ class Chat {
       await this.prepare();
       const status = this.quota.status(c);
       // Le modèle de décision tourne sur Ollama : désactiver Ollama le coupe aussi.
-      const decide = c.decisionMode === 'modele' && c.enabled.ollama && !status.ollama.blocked ? async () => {
+      const decide = !stopped && c.decisionMode === 'modele' && c.enabled.ollama && !status.ollama.blocked ? async () => {
         const d = await P.decideTier({ text: user.text, attached, previousQuestion: prevUser?.text, previousTier: prev?.tier,
           model: c.decisionModel, key: await this.ctx.secrets.get(KEY), signal: abort.signal });
         this.quota.addOllama(c.decisionModel, d.usage, c.resetDay);
@@ -204,6 +221,7 @@ class Chat {
       }
       const r = await answer({ decide,
         messages, text: user.text, attachedChars: chars, previousTier: prev?.tier,
+        resume: stopped && { tier: stopped.tier, exclude: stopped.provider },
         forced: forced || undefined, minTier, status, reserve: c.reserve, order: c.order, enabled: c.enabled,
         emit: (e) => this.post(e),
         onLimit: (p, at, fam) => this.quota.block(p, at ? at * 1000 : undefined, fam),
@@ -218,14 +236,14 @@ class Chat {
         const why = e.kind === 'cancel' ? 'arrêt demandé' : e.kind === 'limit' ? 'limite atteinte' : e.message;
         if (e.kind === 'limit') this.quota.block(e.provider, e.resetsAt ? e.resetsAt * 1000 : undefined, e.family);
         this.items.push({ role: 'assistant', text: `${e.text ? `${e.text}\n\n` : ''}**Interrompu :** ${why}. Vérifie ce qui a été fait avant de continuer.`,
-          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, changed: e.changed });
+          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, changed: e.changed, actions: e.actions });
         this.post({ type: 'load', items: this.items });
       } else {
-        this.items.pop(); // la question revient dans le champ de saisie
+        this.items.pop(); // la question revient dans le champ de saisie, ou le bouton « Continuer » reparaît
         this.post({ type: 'load', items: this.items });
         this.pending = [...F.piecesOf(user), ...this.pending];
         this.postPending();
-        this.post({ type: 'error', text: e.kind === 'cancel' ? 'Arrêté.' : e.message, restore: { text: user.text } });
+        this.post({ type: 'error', text: e.kind === 'cancel' ? 'Arrêté.' : e.message, restore: user.handoff ? undefined : { text: user.text } });
       }
     } finally {
       this.denyAll();

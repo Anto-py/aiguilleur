@@ -2,7 +2,7 @@
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
   "description": "Agent qui répartit les demandes entre Claude Code, Antigravity, Codex et Ollama Cloud selon la difficulté et les quotas.",
-  "version": "0.4.0",
+  "version": "0.6.2",
   "publisher": "local",
   "license": "MIT",
   "engines": {
@@ -322,9 +322,17 @@
         },
         "aiguilleur.decision.model": {
           "type": "string",
-          "default": "clef",
+          "enum": [
+            "clef-2",
+            "clef"
+          ],
+          "enumDescriptions": [
+            "Choix par défaut, le plus récent.",
+            "Version précédente, au même tarif."
+          ],
+          "default": "clef-2",
           "scope": "machine",
-          "description": "Modèle de décision Ollama Cloud (clef ou clef-2).",
+          "description": "Modèle Ollama Cloud qui juge la difficulté en mode Auto. Sans effet si « Decision: Mode » est sur « regles ».",
           "order": 32
         },
         "aiguilleur.agent.level": {
