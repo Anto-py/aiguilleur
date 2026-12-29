@@ -59,9 +59,10 @@ function autoAllow(call, { level, root }) {
   return paths.length > 0 && paths.every((p) => insideProject(root, p));
 }
 
-// Ce que le mode libre laisse passer dans les bacs à sable : les dépôts de paquets Python et npm, et GitHub pour git.
+// Ce que le mode libre laisse passer dans les bacs à sable : les dépôts de paquets Python et npm, GitHub pour git, et les
+// sites du navigateur d'essai. Ils renvoient aussi vers storage.googleapis.com, où chacun peut déposer : demandé, lui.
 const PACKAGES = ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org'];
-const SITES = [...PACKAGES, 'github.com'];
+const SITES = [...PACKAGES, 'github.com', 'cdn.playwright.dev', 'playwright.download.prss.microsoft.com'];
 // Un envoi qui peut effacer l'historique distant : toujours demandé.
 const FORCE_PUSH = /\bgit\b.*\bpush\b.*\s(?:-[a-zA-Z]*[fd]\b|--force|--mirror|--delete|--prune|\+|:)/s;
 

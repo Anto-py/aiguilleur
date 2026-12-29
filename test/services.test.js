@@ -92,13 +92,19 @@ test('Ollama : en libre, bac à sable et « acceptEdits » sans filtre « auto �
   const libre = await run('askOllamaAgent', 'commande', { ...base, level: 'libre' });
   assert.deepEqual(libre.modes, ['acceptEdits']);
   assert.deepEqual(options(libre).sandbox, { enabled: true, autoAllowBashIfSandboxed: true, failIfUnavailable: true,
-    network: { allowLocalBinding: true, allowedDomains: ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org', 'github.com'] },
+    network: { allowLocalBinding: true, allowedDomains: ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org', 'github.com', 'cdn.playwright.dev', 'playwright.download.prss.microsoft.com'] },
     filesystem: { allowWrite: [base.cacheDir] } });
   assert.ok(options(libre).managedSettings.permissions.ask.includes('Bash(git *push* --force*)'));
+  const browsers = (r) => r.received.find((x) => x.env).env.PLAYWRIGHT_BROWSERS_PATH;
+  const prompt = (r) => r.received.find((x) => x.method === 'session/new').params._meta.systemPrompt.append;
+  assert.equal(browsers(libre), path.join(base.cacheDir, 'playwright'));
+  assert.equal(prompt(libre).includes('--single-process'), process.platform === 'darwin');
   assert.equal(options(libre).managedSettings.permissions.disableAutoMode, 'disable');
   const equilibre = await run('askOllamaAgent', 'commande', { ...base, level: 'equilibre' });
   assert.deepEqual(equilibre.modes, ['default']);
   assert.equal(options(equilibre).sandbox, undefined);
+  assert.equal(browsers(equilibre), process.env.PLAYWRIGHT_BROWSERS_PATH);
+  assert.ok(!prompt(equilibre).includes('--single-process'));
   assert.ok(!options(equilibre).managedSettings.permissions.ask.some((r) => r.includes('push')));
   assert.equal(options(equilibre).managedSettings.permissions.disableAutoMode, 'disable');
 });

@@ -11,10 +11,11 @@ const { limitFamily } = require('./quota');
 const P = require('./providers');
 const { instruction } = require('./delegation');
 const { startProxy } = require('./proxy');
+const { phrase } = require('./phrase');
 
 const ADAPTER = path.join(__dirname, '..', 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist', 'index.js');
 const CODEX_ADAPTER = path.join(__dirname, '..', 'node_modules', '@agentclientprotocol', 'codex-acp', 'dist', 'index.js');
-const RULES = 'Réponds dans la langue de la question. Si une action est refusée, ne la contourne pas par un autre moyen : dis-le et propose la suite.';
+const RULES = 'Réponds dans la langue de la question. Le résumé qui accompagne chaque commande (« description » ou « toolSummary ») est lu par une personne qui ne connaît pas le code : une phrase courte, dans sa langue, qui dit le but, et ce qui est effacé, remplacé ou envoyé s’il y a lieu. Si une action est refusée, ne la contourne pas par un autre moyen : dis-le et propose la suite.';
 
 // Claude Code lit lui-même CLAUDE.md. Un projet qui n'a qu'un AGENTS.md le reçoit ici.
 function instructions(root) {
@@ -58,6 +59,13 @@ function cacheEnv(cacheDir) {
   fs.mkdirSync(cacheDir, { recursive: true });
   return { UV_CACHE_DIR: path.join(cacheDir, 'uv'), PIP_CACHE_DIR: path.join(cacheDir, 'pip'), npm_config_cache: path.join(cacheDir, 'npm') };
 }
+
+// Dans l'enclos, Playwright ne peut pas écrire dans son dossier habituel : il réessaierait dix minutes sans rien dire.
+const browserEnv = (cacheDir) => (cacheDir ? { PLAYWRIGHT_BROWSERS_PATH: path.join(cacheDir, 'playwright') } : {});
+// Chromium déclare un service système que l'enclos de macOS refuse, sauf s'il tient dans un seul processus (essayé).
+const CAPTURE = process.platform !== 'darwin' ? '' : `
+
+Tu travailles dans un bac à sable. Pour voir ou capturer une page, utilise Playwright (« uv run --with playwright … » ou « npx playwright … ») et son Chromium : « playwright install chromium-headless-shell » s'il manque, puis chromium.launch avec l'argument « --single-process », sans lequel il ne démarre pas ici. Le Chrome installé sur la machine, Firefox et WebKit n'y démarrent pas.`;
 
 function sessionOptions(root, level, sandboxed = false, cacheDir) {
   const rules = restrictions(root);
@@ -125,6 +133,9 @@ async function choose({ call, sessionId, config }, { model, effort, onNote }) {
   return used;
 }
 
+// La commande qui tourne, d'après le dernier appel reçu : « since » n'est là que tant qu'elle n'est pas finie.
+const runningCommand = (current, { id, title, command, since }) => (since ? { id, title, command, since } : current?.id === id ? undefined : current);
+
 const WRITES = ['edit', 'delete', 'move', 'execute'];
 
 // Codex écrit souvent par une commande. Les fichiers qu'elle nomme et qui ont changé depuis son début :
@@ -164,13 +175,14 @@ async function runAgent(spec, { messages, resume, root, level, delegation, hold,
   if (signal?.aborted) throw new P.ProviderError('cancel', 'Arrêté');
   const child = spec.start();
   let text = '', gap = false, sessionId, resumed = false, prompted = false, lost = false, acted = false, refused = false, pending = 0, timer, context, modes;
-  const calls = new Map(), began = new Map(), changed = new Set(), natives = new Map();
+  const calls = new Map(), began = new Map(), launched = new Map(), working = new Set(), changed = new Set(), natives = new Map();
   // Met à jour les cartes et dit si l'appel y figure, pour ne pas le répéter dans la liste des actions.
-  const track = (call) => {
+  const track = (call, tool) => {
     if (!onSubagent) return false;
     const parent = natives.get(call._meta?.claudeCode?.parentToolUseId);
     if (parent) {
-      parent.action = call.rawInput?.command || call.title;
+      parent.action = tool.title;
+      parent.command = runningCommand(parent.command, tool);
       if (parent.background) parent.state = 'running';
       onSubagent({ ...parent });
       return true;
@@ -178,7 +190,7 @@ async function runAgent(spec, { messages, resume, root, level, delegation, hold,
     const found = nativeSubagent(call);
     if (!found) return false;
     const card = { ...natives.get(found.id), ...found };
-    if (card.state !== 'running') card.action = undefined;
+    if (card.state !== 'running') card.action = card.command = undefined;
     natives.set(found.id, card);
     onSubagent({ ...card });
     return true;
@@ -188,12 +200,14 @@ async function runAgent(spec, { messages, resume, root, level, delegation, hold,
   const delegating = (c) => delegationCall(c, delegation?.name);
   // Les appels à « deleguer » ont leur carte : ni ligne d'action, ni trace de modification ici.
   const carded = (c) => !!delegation && !c.rawInput?.command && JSON.stringify([c.title, c.rawInput]).includes(delegation.name);
-  const journal = () => [...calls].filter(([id, c]) => !carded(c) && (WRITES.includes(c.kind) || granted.has(id) || denied.has(id) || unanswered.has(id)))
+  const tried = () => [...calls].filter(([id, c]) => !carded(c) && (WRITES.includes(c.kind) || granted.has(id) || denied.has(id) || unanswered.has(id)))
     .slice(-40).map(([id, c]) => {
-      const what = c.rawInput?.command || c.title || c.kind || 'action';
       const fate = unanswered.has(id) ? 'pas exécuté, arrêt avant la réponse à la demande' : denied.has(id) ? 'refusé' : c.status === 'completed' ? 'fait' : c.status === 'failed' ? 'échoué' : 'résultat inconnu';
-      return `${String(what).replace(/\s+/g, ' ').slice(0, 200)} : ${fate}`;
+      return { call: c, fate };
     });
+  const journal = () => tried().map(({ call: c, fate }) => `${String(c.rawInput?.command || c.title || c.kind || 'action').replace(/\s+/g, ' ').slice(0, 200)} : ${fate}`);
+  // Le même relevé, pour toi : des phrases.
+  const steps = () => tried().map(({ call: c, fate }) => { const p = phrase(c, local); return { kind: c.kind, title: p.title, command: p.command?.slice(0, 2000), fate }; });
   // Une adresse courte dans le projet, complète en dehors.
   const local = (file) => { const rel = path.relative(root, path.resolve(root, file)); return rel && !rel.startsWith('..') ? rel : file; };
   // Où l'agent a regardé : l'IA suivante saura quoi rouvrir.
@@ -201,10 +215,19 @@ async function runAgent(spec, { messages, resume, root, level, delegation, hold,
     const files = (c.locations || []).map((l) => l.path).concat(c.rawInput?.file_path || []).filter(Boolean);
     return files.length ? files.map(local) : [String(c.title || '').slice(0, 200)];
   }).filter(Boolean))].slice(-40);
+  // Montre l'appel. Une commande porte l'heure de son départ : on peut dire depuis quand elle tourne.
+  const show = (id) => {
+    const call = calls.get(id), runs = call.kind === 'execute' && !['completed', 'failed'].includes(call.status);
+    if (runs && !launched.has(id)) launched.set(id, Date.now());
+    const tool = { id, kind: call.kind, ...phrase(call, local), status: call.status, ...(runs ? { since: launched.get(id) } : {}) };
+    onTool({ ...tool, ...(track(call, tool) || carded(call) ? { hidden: true } : {}) });
+    if (runs && call.rawInput?.command) working.add(id); else working.delete(id);
+    arm();
+  };
   let agent;
   const stop = (error) => { agent.fail(error); P.kill(child); };
-  // Le délai ne court pas pendant qu'on attend ta réponse.
-  const arm = () => { clearTimeout(timer); if (!pending) timer = setTimeout(() => stop(new P.ProviderError('error', 'Aucune réponse dans le délai prévu.')), timeoutMs); };
+  // Le délai ne court ni pendant qu'on attend ta réponse, ni pendant une commande : elle peut travailler sans rien dire.
+  const arm = () => { clearTimeout(timer); if (!pending && !working.size) timer = setTimeout(() => stop(new P.ProviderError('error', 'Aucune réponse dans le délai prévu.')), timeoutMs); };
 
   // Antigravity nomme la commande « CommandLine ».
   const normalize = (call) => (call.rawInput?.CommandLine && !call.rawInput.command ? { ...call, rawInput: { ...call.rawInput, command: call.rawInput.CommandLine } } : call);
@@ -238,11 +261,12 @@ async function runAgent(spec, { messages, resume, root, level, delegation, hold,
       if (u.sessionUpdate === 'agent_message_chunk' && u.content?.text) {
         const piece = (gap && text ? '\n\n' : '') + u.content.text;
         gap = false; text += piece; onText(piece);
+        // L'agent parle : il n'attend plus de commande, même si la fin de l'une d'elles n'a pas été annoncée.
+        if (working.size) { working.clear(); arm(); }
       } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
         gap = true;
         record(u);
-        const call = calls.get(u.toolCallId);
-        onTool({ id: u.toolCallId, kind: call.kind, title: call.rawInput?.command || call.title, status: call.status, ...(track(call) || carded(call) ? { hidden: true } : {}) });
+        show(u.toolCallId);
       } else if (u.sessionUpdate === 'current_mode_update' && modes && !modes.includes(u.currentModeId)) {
         stop(new P.ProviderError('error', `L’agent a changé de mode (${u.currentModeId}) : arrêt par prudence.`));
       }
@@ -261,6 +285,8 @@ async function runAgent(spec, { messages, resume, root, level, delegation, hold,
         if (allowed) acted = true; else refused = true;
         // « Arrêter » ferme la demande : ce n'est pas un refus, l'IA qui reprendra pourra la refaire.
         if (allowed || !signal?.aborted) { unanswered.delete(call.toolCallId); (allowed ? granted : denied).add(call.toolCallId); }
+        // La commande ne part qu'ici : ton temps de réponse ne compte pas dans sa durée.
+        if (allowed && launched.has(call.toolCallId)) { launched.set(call.toolCallId, Date.now()); show(call.toolCallId); }
         return allowed;
       } finally { pending--; arm(); }
     },
@@ -303,7 +329,7 @@ async function runAgent(spec, { messages, resume, root, level, delegation, hold,
     // La session a reçu une question restée sans réponse, ou ne se rouvre plus : ne pas la reprendre.
     if (prompted || lost) error.spoiled = true;
     // Après une action, pas de relais automatique : on s'arrête et on montre ce qui a changé.
-    if (acted) Object.assign(error, { acted, changed: [...changed], actions: journal(), read: read(), text });
+    if (acted) Object.assign(error, { acted, changed: [...changed], actions: journal(), steps: steps(), read: read(), text });
     throw error;
   } finally {
     clearTimeout(timer);
@@ -330,7 +356,7 @@ async function askClaudeAgent(options) {
   return runAgent({
     allows: (call) => enclosed && sandboxAllows(call, { root, files, rules: restrictions(root) }),
     start: () => P.launch(bin, args, root, { ...node.env, ...env, ...(executable ? { CLAUDE_CODE_EXECUTABLE: executable } : {}) }),
-    meta: { systemPrompt: { append: `${instructions(root)}${guidance(options.delegation)}` }, claudeCode: { options: claudeOptions } },
+    meta: { systemPrompt: { append: `${instructions(root)}${sandboxed ? CAPTURE : ''}${guidance(options.delegation)}` }, claudeCode: { options: claudeOptions } },
     async configure(session) {
       const used = await choose(session, { model, effort, onNote });
       // Après le modèle, qui peut changer les modes proposés. En « default », Claude demande aussi avant
@@ -547,11 +573,11 @@ async function askOllamaAgent({ model, key, configDir, cacheDir, target, onNote 
   const proxy = await startProxy({ key, target });
   try {
     fs.mkdirSync(configDir, { recursive: true });
-    const env = { ANTHROPIC_BASE_URL: proxy.url, ANTHROPIC_AUTH_TOKEN: proxy.token, ANTHROPIC_API_KEY: '', CLAUDE_CONFIG_DIR: configDir, ...(level === 'libre' ? cacheEnv(cacheDir) : {}),
+    const env = { ANTHROPIC_BASE_URL: proxy.url, ANTHROPIC_AUTH_TOKEN: proxy.token, ANTHROPIC_API_KEY: '', CLAUDE_CONFIG_DIR: configDir, ...(level === 'libre' ? { ...cacheEnv(cacheDir), ...browserEnv(cacheDir) } : {}),
       ...Object.fromEntries(['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL'].map((k) => [k, model])) };
     const r = await askClaudeAgent({ ...options, onNote, env, cacheDir, model: undefined, level, sandboxed: level === 'libre' });
     return { ...r, model };
   } finally { proxy.close(); }
 }
 
-module.exports = { writtenBy, eraseSessions, antigravityContextSize, askClaudeAgent, askAntigravityAgent, askCodexAgent, askOllamaAgent, listCodexModels, codexUsage, prepareCodexHome, command, instructions, restrictions, sessionOptions, ADAPTER };
+module.exports = { runningCommand, writtenBy, eraseSessions, antigravityContextSize, askClaudeAgent, askAntigravityAgent, askCodexAgent, askOllamaAgent, listCodexModels, codexUsage, prepareCodexHome, command, instructions, restrictions, sessionOptions, ADAPTER };

@@ -64,7 +64,7 @@ Ce parcours utilise Claude Code. Il se fait dans un dossier vide, pour ne rien r
 
 Tu peux ensuite remettre « Auto » : l'extension choisira l'IA à ta place.
 
-**Le composant Claude.** Pour que Claude Code ou Ollama Cloud agissent sur tes fichiers, il faut une brique d'Anthropic (le Claude Agent SDK) qui n'est pas fournie avec l'extension. Elle est téléchargée depuis npm, avec ton accord. Une mise à jour de l'extension le redemande.
+**Le composant Claude.** Pour que Claude Code ou Ollama Cloud agissent sur tes fichiers, il faut une brique d'Anthropic (le Claude Agent SDK) qui n'est pas fournie avec l'extension. Elle est téléchargée depuis npm, avec ton accord. Une copie est gardée pour les mises à jour suivantes : la question ne revient que si l'extension passe à une autre version de ce composant.
 
 ## Mettre à jour ou retirer
 
@@ -85,7 +85,7 @@ Tu peux ensuite remettre « Auto » : l'extension choisira l'IA à ta place.
 | Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter ; Entrée met alors le message en attente). |
 | Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. « repris » : l'IA a rouvert sa session et se souvient de ce qu'elle a lu. Il signale aussi les anciens messages non renvoyés (au-delà de 60 000 caractères, dans une session neuve). La place totale est celle du modèle qui vient de répondre, lue auprès de chaque IA. Détail en jetons au survol. |
 
-Pendant une réponse, une ligne au-dessus de la saisie montre l'activité (réfléchit, écrit, agit, sous-agents au travail, accord attendu) et le temps écoulé. L'animation s'arrête quand un accord est attendu, et reste fixe si les animations sont réduites.
+Pendant une réponse, une ligne au-dessus de la saisie montre l'activité (réfléchit, écrit, agit, sous-agents au travail, accord attendu) et le temps écoulé. L'animation s'arrête quand un accord est attendu, et reste fixe si les animations sont réduites. Chaque action de l'agent est dite en une phrase ; clique dessus pour voir la commande exacte. Quand une commande tourne depuis plus d'une minute, une seconde ligne la nomme et dit depuis combien de temps ; ■ arrête la réponse. Sans aucun signe de l'IA pendant 5 minutes, Aiguilleur abandonne (réglage `aiguilleur.timeoutSeconds`), sauf si une commande est en cours : c'est alors à toi de l'arrêter.
 
 Tu peux écrire pendant une réponse : **Entrée** met le message en attente, et il part quand la réponse est finie, avec ses pièces jointes et l'IA choisie. « Arrêter » le fait partir aussitôt ; la question arrêtée reste dans la conversation. Après une panne (quota, connexion), rien ne part : le message revient dans le champ de saisie. « Reprendre » le retire de la file.
 
@@ -155,7 +155,9 @@ Termes employés ci-dessous : **ACP**, le protocole par lequel l'extension pilot
 - Avec Ollama Cloud en libre, l'agent agit dans le bac à sable de Claude Code : il modifie le projet sans demander, l'écriture hors du projet est bloquée par macOS (Claude Code te demande alors l'accord pour sortir du bac à sable), et tout site inconnu demande ton accord. La lecture hors du projet reste possible.
 - **Sans demande en libre, avec Ollama et Antigravity** : les paquets Python et npm, et `git pull`, `commit` et `push`. Un envoi forcé (`git push --force`), qui peut effacer l'historique en ligne, est toujours demandé. Avec Ollama, les ports locaux (tests, serveurs d'essai) sont ouverts aussi, et tout `github.com` : une commande malveillante pourrait y envoyer des données. N'utilise pas ce niveau dans un projet dont tu ne connais pas l'origine.
 - Avec Ollama en libre, une commande composée (`export …`, boucle) et la lecture d'un fichier hors du projet passent aussi : le bac à sable contient déjà la première. Lire un fichier de clés ou de mots de passe reste demandé.
+- **Voir une page avec Ollama en libre** : l'agent peut ouvrir une page dans un navigateur sans fenêtre (Chromium, par l'outil Playwright) et en faire une capture. Le premier téléchargement demande ton accord pour `storage.googleapis.com`, où ce navigateur est hébergé. Vérifié sur macOS.
 - **Juge du mode libre** (`aiguilleur.agent.reviewModel`, vide par défaut) : un modèle d'Ollama Cloud approuve à ta place les actions sans danger d'Ollama et d'Antigravity, comme le mode auto de Claude Code. Claude et Codex ont déjà le leur. Il reçoit tes derniers messages et les commandes de l'agent. S'il hésite, la question te revient avec sa raison. Sa fiabilité n'a pas encore été mesurée : laisse ce réglage vide si tu n'es pas prêt à le surveiller.
+- **La phrase d'une demande d'accord vient de l'IA**, qui peut se tromper. La commande affichée dessous est ce qui sera vraiment lancé : c'est elle qui compte.
 - **Autoriser pour cette conversation** : la même commande exacte, ou le même site, ne sera plus demandé dans cette conversation, jusqu'à la fermeture de l'éditeur. Ce bouton n'existe ni pour les fichiers, ni pour un envoi forcé.
 - Avec Antigravity en libre, son propre filtre décide du reste. Il peut laisser une commande qu'il juge anodine écrire hors du projet.
 - Codex, hors mode libre, demande aussi avant de lire un fichier, et un refus arrête son tour.

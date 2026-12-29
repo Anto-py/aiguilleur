@@ -1,6 +1,7 @@
 'use strict';
 // Le SDK d'Anthropic (« tous droits réservés ») n'est pas dans le .vsix : il est pris chez npm, avec ton accord,
-// à la première demande qui en a besoin. Une mise à jour de l'extension le redemande.
+// à la première demande qui en a besoin. L'archive reçue est gardée dans le stockage de l'extension : une mise à jour, qui
+// repart d'un dossier neuf, la remet en place sans rien demander. Seule une autre version du SDK repose la question.
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -52,29 +53,50 @@ function unpack(archive, dir = DIR, integrity = INTEGRITY) {
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
-async function download(dir = DIR) {
+async function download() {
   const r = await fetch(URL, { signal: AbortSignal.timeout(120000) });
   if (!r.ok) throw new Error(`réponse ${r.status} de registry.npmjs.org`);
-  unpack(Buffer.from(await r.arrayBuffer()), dir);
+  return Buffer.from(await r.arrayBuffer());
+}
+
+const kept = (store) => path.join(store, `claude-agent-sdk-${VERSION}.tgz`);
+// Garde l'archive et retire celles des versions passées. Un échec n'empêche rien : la question reviendra, c'est tout.
+function keep(archive, store) {
+  try {
+    fs.mkdirSync(store, { recursive: true });
+    const tmp = `${kept(store)}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, archive);
+    fs.renameSync(tmp, kept(store));
+    for (const f of fs.readdirSync(store)) if (/^claude-agent-sdk-.*\.tgz$/.test(f) && f !== path.basename(kept(store))) fs.rmSync(path.join(store, f), { force: true });
+  } catch { /* pas de copie */ }
+}
+// Vrai si le composant est là, ou si la copie gardée, empreinte revérifiée, a pu le remettre en place.
+function ready(store, { dir = DIR, integrity = INTEGRITY } = {}) {
+  if (present(dir)) return true;
+  try { unpack(fs.readFileSync(kept(store)), dir, integrity); return present(dir); } catch { return false; }
 }
 
 const missing = (why) => new ProviderError('missing', `composant Claude ${why}`);
 
-async function ask(vscode, dir, get) {
+async function ask(vscode, store, { dir, get, integrity }) {
   const yes = 'Télécharger';
   const choice = await vscode.window.showInformationMessage('Aiguilleur : télécharger le composant Claude ?',
     { modal: true, detail: `Claude Code et Ollama Cloud ont besoin, pour agir sur tes fichiers, du Claude Agent SDK d’Anthropic (${VERSION}, environ 2 Mo). Il est soumis aux conditions d’Anthropic et n’est pas fourni avec l’extension. Il sera téléchargé depuis registry.npmjs.org.` }, yes);
   if (choice !== yes) throw missing('non téléchargé');
   try {
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Aiguilleur : téléchargement du composant Claude…' }, () => get(dir));
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Aiguilleur : téléchargement du composant Claude…' }, async () => {
+      const archive = await get();
+      unpack(archive, dir, integrity);
+      keep(archive, store);
+    });
   } catch (e) { throw missing(`non installé : ${e.message}`); }
 }
 
 // Une seule question à la fois, même si plusieurs demandes arrivent ; « Arrêter » n'attend pas la réponse.
 let pending;
-function ensure(vscode, signal, { dir = DIR, get = download } = {}) {
-  if (present(dir)) return Promise.resolve();
-  pending = pending || ask(vscode, dir, get).finally(() => { pending = undefined; });
+function ensure(vscode, signal, store, { dir = DIR, get = download, integrity = INTEGRITY } = {}) {
+  if (!pending && ready(store, { dir, integrity })) return Promise.resolve();
+  pending = pending || ask(vscode, store, { dir, get, integrity }).finally(() => { pending = undefined; });
   if (!signal) return pending;
   return new Promise((resolve, reject) => {
     const stop = () => reject(new ProviderError('cancel', 'Arrêté'));
@@ -84,4 +106,4 @@ function ensure(vscode, signal, { dir = DIR, get = download } = {}) {
   });
 }
 
-module.exports = { ensure, present, unpack, download, VERSION, INTEGRITY, DIR };
+module.exports = { ensure, ready, present, unpack, download, VERSION, INTEGRITY, DIR };

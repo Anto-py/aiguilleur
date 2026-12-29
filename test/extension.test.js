@@ -223,13 +223,13 @@ test.afterEach(() => { delete vscode.workspace.workspaceFolders; delete vscode.w
 test('avec un dossier approuvé, Claude agit en agent ; la demande passe par le chat', async () => {
   let answer;
   const c = await agentChat(async (o) => {
-    answer = await o.onPermission({ kind: 'execute', title: 'rm x', rawInput: { command: 'rm x' } });
+    answer = await o.onPermission({ kind: 'execute', title: 'rm x', rawInput: { command: 'rm x', description: 'Efface  x' } });
     return { text: 'fini', model: 'opus', agent: true, acted: false, changed: [] };
   }, { 'agent.level': 'prudent' });
   const running = c.ask();
   let request;
   while (!(request = c.posted.find((m) => m.type === 'permission'))) await soon();
-  assert.equal(request.command, 'rm x');
+  assert.deepEqual([request.command, request.phrase], ['rm x', 'Efface x']);
   await provider.onMessage({ type: 'permission-answer', id: request.id, ok: true });
   await running;
   assert.equal(answer, true);

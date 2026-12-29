@@ -90,6 +90,7 @@ test('une mission part vers une autre IA, son état s’affiche et sa conclusion
     askAntigravityAgent: async (args) => {
       sub = args;
       args.onTool({ id: '1', kind: 'read', title: 'Lit src/a.js' });
+      args.onTool({ id: '2', kind: 'execute', title: 'npm test', since: 5 });
       return { text: '30 secondes', model: 'neon', changed: [] };
     },
   } });
@@ -101,6 +102,7 @@ test('une mission part vers une autre IA, son état s’affiche et sa conclusion
   assert.match(sub.home, /antigravity-sous-agent$/);
   const states = c.posted.filter((m) => m.type === 'sub').map((m) => m.sub);
   assert.ok(states.some((s) => s.provider === 'antigravity' && s.action === 'Lit src/a.js'));
+  assert.ok(!c.item.subs[0].command, 'mission finie, commande oubliée');
   assert.equal(c.item.subs.length, 1);
   assert.equal(c.item.subs[0].state, 'done');
 });

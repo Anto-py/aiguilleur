@@ -49,6 +49,15 @@ async function prompt(id, text) {
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'terminé' } });
     return send({ id, result: { stopReason: 'end_turn' } });
   }
+  if (text.includes('muette')) {
+    update({ sessionUpdate: 'tool_call', toolCallId: 'm1', kind: 'execute', title: 'Terminal', rawInput: { command: 'npm test' }, status: 'in_progress' });
+    await new Promise((r) => setTimeout(r, 700)); // plus long que le délai d'inactivité
+    if (text.includes('sans fin annoncée')) return update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'je continue' } });
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'm1', status: 'completed' });
+    if (text.includes('puis rien')) return;
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'terminé' } });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
   if (text.includes('attends')) return;
   if (text.includes('mode')) return update({ sessionUpdate: 'current_mode_update', currentModeId: 'bypassPermissions' });
   if (text.includes('quota seul')) return quota(id);
@@ -76,7 +85,7 @@ process.stdin.on('data', (d) => {
     const m = JSON.parse(line);
     if (!m.method) { waiting.get(m.id)(m.result); continue; }
     note({ method: m.method, params: m.params });
-    if (m.method === 'initialize') note({ env: Object.fromEntries(Object.entries(process.env).filter(([k, v]) => /^ANTHROPIC|^CLAUDE_CONFIG/.test(k) || v.includes('cle-secrete'))) });
+    if (m.method === 'initialize') note({ env: Object.fromEntries(Object.entries(process.env).filter(([k, v]) => /^ANTHROPIC|^CLAUDE_CONFIG|^PLAYWRIGHT/.test(k) || v.includes('cle-secrete'))) });
     if (m.method === 'session/resume' && m.params.sessionId === 'perdue') { send({ id: m.id, error: { code: -32002, message: 'Resource not found' } }); continue; }
     // L'ancienne conversation est redite à la réouverture.
     if (m.method === 'session/resume') {

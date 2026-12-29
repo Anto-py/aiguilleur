@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { askClaudeAgent, instructions, restrictions, writtenBy } = require('../src/agent');
+const { runningCommand, askClaudeAgent, instructions, restrictions, writtenBy } = require('../src/agent');
 
 // Les tests ne lisent pas les réglages réels de la machine.
 process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-config-'));
@@ -140,6 +140,7 @@ test('quota épuisé après une modification : l’erreur dit ce qui a changé',
 test('quota épuisé après une commande : elle est notée pour l’IA qui reprendra', async () => {
   const { error } = await run('commande puis quota', { allow: true });
   assert.deepEqual(error.actions, ['rm x : fait']);
+  assert.deepEqual(error.steps, [{ kind: 'execute', title: 'Lance une commande', command: 'rm x', fate: 'fait' }]);
 });
 
 test('arrêté pendant une demande : la commande n’est pas notée comme refusée', async () => {
@@ -156,6 +157,13 @@ test('Arrêter interrompt l’agent', async () => {
   const controller = new AbortController();
   setTimeout(() => controller.abort(), 300);
   assert.equal((await run('attends', { signal: controller.signal })).error.kind, 'cancel');
+});
+
+test('une commande muette suspend le délai, qui reprend dès qu’elle finit ou que l’agent parle', async () => {
+  const [ok, after, talking] = [await run('muette', { timeoutMs: 400 }), await run('muette puis rien', { timeoutMs: 400 }), await run('muette sans fin annoncée', { timeoutMs: 400 })];
+  assert.equal(ok.result?.text, 'terminé');
+  assert.match(after.error.message, /délai/);
+  assert.match(talking.error.message, /délai/);
 });
 
 test('sans réponse dans le délai, l’agent est arrêté', async () => {
@@ -224,10 +232,33 @@ test('déléguer ne demande rien, ne compte pas comme une modification, et suspe
   assert.deepEqual(r.received.find((x) => x.method === 'session/new').params.mcpServers, delegation.mcpServers);
 });
 
+test('une commande dit depuis quand elle tourne, à partir de ton accord ; finie ou refusée, plus rien', async () => {
+  const lines = [];
+  let accord;
+  await run('commande', { onTool: (t) => lines.push({ ...t }), onPermission: async () => { await new Promise((r) => setTimeout(r, 60)); accord = Date.now(); return true; } });
+  assert.deepEqual([lines[0].title, lines[0].command], ['Lance une commande', 'rm x']);
+  assert.ok(lines[0].since < accord - 40);
+  assert.ok(lines[1].since >= accord);
+  assert.deepEqual([lines.at(-1).status, lines.at(-1).since], ['completed', undefined]);
+  lines.length = 0;
+  await run('commande', { onTool: (t) => lines.push({ ...t }) });
+  assert.deepEqual([lines.at(-1).status, lines.at(-1).since], ['failed', undefined]);
+  lines.length = 0;
+  await run('écrit', { onTool: (t) => lines.push({ ...t }) });
+  assert.ok(lines.every((l) => !('since' in l)));
+});
+
+test('la commande d’un sous-agent reste affichée tant que c’est elle qui tourne', () => {
+  const a = runningCommand(undefined, { id: '1', title: 'npm test', since: 5 });
+  assert.deepEqual(a, { id: '1', title: 'npm test', command: undefined, since: 5 });
+  assert.equal(runningCommand(a, { id: '2', title: 'Lit x' }), a);
+  assert.equal(runningCommand(a, { id: '1', title: 'npm test' }), undefined);
+});
+
 test('un sous-agent interne a sa carte : mission, action en cours, réponse ; rien en double dans les actions', async () => {
   const cards = [], lines = [];
   await run('interne', { onSubagent: (s) => cards.push(s), onTool: (t) => lines.push(t) });
-  assert.ok(cards.some((s) => s.state === 'running' && s.action === 'Read src/agenda.js'));
+  assert.ok(cards.some((s) => s.state === 'running' && s.action === 'Lit src/agenda.js'));
   const last = cards.at(-1);
   assert.deepEqual([last.objectif, last.mission, last.role, last.state, last.result, last.action], ['Lire agenda', 'Lis src/agenda.js', 'Explore', 'done', '45 secondes', undefined]);
   assert.ok(lines.every((t) => t.hidden));
@@ -237,7 +268,7 @@ test('sous-agent en arrière-plan : jamais dit terminé, ses actions sont suivie
   const cards = [];
   await run('arrière-plan', { onSubagent: (s) => cards.push(s) });
   assert.ok(!cards.some((s) => s.state === 'done' || s.result));
-  assert.deepEqual([cards.at(-1).state, cards.at(-1).action, cards.at(-1).background], ['running', 'Read a.js', true]);
+  assert.deepEqual([cards.at(-1).state, cards.at(-1).action, cards.at(-1).background], ['running', 'Lit a.js', true]);
 });
 
 const methods = (r) => r.received.map((x) => x.method).filter((m) => /^session\/(new|resume)$/.test(m));

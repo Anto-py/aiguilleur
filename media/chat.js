@@ -100,7 +100,7 @@ function add(it) {
   const b = el('div', 'bot'); head(b, it); if (it.subs?.length) b.append(subPanel(it.subs)); b.append(markdown(it.text));
   if (it.changed?.length) b.append(el('div', 'changed', 'Fichiers modifiés : ' + it.changed.join(', ')));
   let tools;
-  if (it.actions?.length) { tools = toolBox(); tools.append(el('div', 'tool', it.actions.join('\n'))); b.append(tools); }
+  if (it.actions?.length) { tools = toolBox(); tools.append(...(it.steps ? it.steps.map((s) => toolLine(s, s.fate === 'fait' ? '' : ` (${s.fate})`)) : [el('div', 'tool', it.actions.join('\n'))])); b.append(tools); }
   if (it.acted) b.dataset.acted = '1';
   if (it.interrupted) b.dataset.interrupted = '1';
   log.append(b);
@@ -111,6 +111,15 @@ function toolBox() {
   const box = el('div', 'tools');
   box.tabIndex = 0; box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Actions de l’agent');
   return box;
+}
+// Une action : sa phrase, et la commande exacte quand on déplie.
+function toolLine(t, note = '', old) {
+  const text = `${ICONS[t.kind] || '•'} ${t.title || ''}${note}`;
+  if (!t.command) return el('div', 'tool', text);
+  const line = el('details', 'tool'), top = el('summary', '', text);
+  top.title = 'Voir la commande';
+  line.append(top, el('pre', '', t.command)); line.open = !!old?.open;
+  return line;
 }
 // Messages envoyés pendant une réponse : ils partiront dans l'ordre.
 function queued(items) {
@@ -229,13 +238,17 @@ function start(intro, first) {
 }
 const ICONS = { edit: '✎', execute: '$', delete: '✕', move: '→', read: '○', search: '○', fetch: '↗' };
 function tool(t) {
-  let line = live.lines.get(t.id);
-  if (t.hidden) { line?.remove(); return; }
+  const old = live.lines.get(t.id);
+  if (t.hidden) { old?.remove(); live.lines.delete(t.id); return; }
   // En tête des actions : les demandes d'accord restent dessous, hors de la fenêtre.
   if (!live.tools) { live.tools = toolBox(); live.actions.prepend(live.tools); }
   const box = live.tools, follow = box.scrollHeight - box.scrollTop - box.clientHeight < 8; // on ne ramène pas qui est remonté lire
-  if (!line) { line = el('div', 'tool'); live.lines.set(t.id, line); box.append(line); }
-  line.textContent = `${ICONS[t.kind] || '•'} ${t.title || ''}${t.status === 'failed' ? ' (refusé ou échoué)' : ''}`;
+  const note = t.status === 'failed' ? ' (refusé ou échoué)' : '', key = JSON.stringify([t.kind, t.title, t.command, note]);
+  // Inchangée, la ligne reste : la redessiner ferait perdre la sélection et le clavier.
+  if (old?.dataset.key === key) return;
+  const line = toolLine(t, note, old);
+  line.dataset.key = key; live.lines.set(t.id, line);
+  if (old) old.replaceWith(line); else box.append(line);
   if (follow) box.scrollTop = box.scrollHeight;
 }
 const ASK = { execute: 'lancer une commande', edit: 'modifier un fichier', delete: 'supprimer', move: 'déplacer', fetch: 'aller sur le web', network: 'se connecter à un site', read: 'lire' };
@@ -245,7 +258,11 @@ function permission(m) {
   card.append(el('strong', '', `${m.sub ? 'Sous-agent ' : ''}${NAMES[m.provider] || 'L’agent'} demande à ${ASK[m.kind] || 'utiliser un outil'}`));
   if (m.reason) card.append(el('div', '', `Le juge hésite : ${m.reason}`));
   if (m.unsandboxed) card.append(el('div', 'outside', '⚠ Hors du bac à sable'));
-  if (m.command) card.append(el('pre', '', m.command));
+  if (m.command) {
+    // La phrase vient de l'IA : elle peut se tromper, la commande reste toujours visible.
+    if (m.phrase) card.append(el('div', '', `Selon l’IA : ${m.phrase}`), el('small', '', 'Ce qui sera vraiment lancé :'));
+    card.append(el('pre', '', m.command));
+  }
   else {
     if (m.title) card.append(el('div', '', m.title));
     for (const f of m.files) card.append(el('div', f.outside ? 'outside' : '', f.outside ? `⚠ Hors du projet ou dossier sensible : ${f.path}` : f.path));
@@ -289,17 +306,31 @@ let timer, since, worker, doing;
 const waiting = new Set(); // les demandes d'accord sans réponse
 function activity(text) {
   if (text) doing = text;
-  const line = waiting.size ? 'En attente de ton accord' : doing;
+  const line = waiting.size ? 'En attente de ton accord' : slow ? 'Commande longue en cours' : doing;
   $('busy').classList.toggle('waiting', !!waiting.size);
   // Réécrire le même texte le ferait relire par un lecteur d'écran.
   if ($('busy-text').textContent !== line) $('busy-text').textContent = line;
 }
-const elapsed = () => {
-  const s = Math.floor((Date.now() - since) / 1000);
-  $('busy-time').textContent = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}`;
-};
+const clock = (from) => { const s = Math.floor((Date.now() - from) / 1000); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}`; };
+// Au-delà d'une minute, on montre la commande qui fait attendre. Rien ne s'arrête tout seul.
+const running = new Map(); // les commandes en cours, sous-agents compris
+let slow;
+const follow = (key, c) => { if (c?.since) running.set(key, c); else running.delete(key); };
+function longest() {
+  const [key, c] = [...running].sort((a, b) => a[1].since - b[1].since)[0] || [];
+  slow = c && !waiting.size && Date.now() - c.since >= 60000;
+  $('long').hidden = !slow;
+  if (slow) {
+    const [name, state] = $('long').children;
+    name.textContent = String(c.title).replace(/\s+/g, ' '); name.title = c.command || c.title;
+    state.textContent = `${key.startsWith('sub:') ? '(sous-agent) ' : ''}depuis ${clock(c.since)} · ■ arrête tout`;
+  }
+  activity();
+}
+const elapsed = () => { $('busy-time').textContent = clock(since); longest(); };
 const does = (verb) => activity(`${worker || 'L’agent'} ${verb}…`);
 function setBusy(v, from) {
+  if (!v || !busy) { running.clear(); slow = false; $('long').hidden = true; }
   if (v && !busy) { waiting.clear(); worker = undefined; since = from || Date.now(); elapsed(); activity('Préparation…'); timer = setInterval(elapsed, 1000); }
   if (!v) clearInterval(timer);
   $('busy').hidden = !v;
@@ -379,17 +410,17 @@ addEventListener('message', ({ data: m }) => {
   } else if (m.type === 'busy') { if (m.busy) subs.clear(); setBusy(m.busy); }
   else if (m.type === 'sub') {
     if (!live) start();
-    const n = near(); subs.set(m.sub.id, m.sub); drawSubs(); if (n) bottom();
+    const n = near(); subs.set(m.sub.id, m.sub); follow(`sub:${m.sub.id}`, m.sub.state === 'running' ? m.sub.command : undefined); drawSubs(); if (n) bottom();
     const running = [...subs.values()].filter((s) => s.state === 'running').length;
     if (running) activity(`${running} sous-agent${running > 1 ? 's' : ''} au travail…`); else does('réfléchit');
   }
-  else if (m.type === 'start') { worker = BRIEF[m.provider]; does('réfléchit'); start(m); bottom(); }
+  else if (m.type === 'start') { running.clear(); worker = BRIEF[m.provider]; does('réfléchit'); start(m); bottom(); }
   else if (m.type === 'slot') activity('Trois réponses sont déjà en cours : celle-ci attend son tour');
   else if (m.type === 'deciding') { activity('Choix de l’IA…'); start(); bottom(); }
-  else if (m.type === 'tool' && live) { const n = near(); tool(m); if (!m.hidden) does(['completed', 'failed'].includes(m.status) ? 'réfléchit' : 'agit'); if (n) bottom(); }
+  else if (m.type === 'tool' && live) { const n = near(); tool(m); follow(m.id, m.hidden ? undefined : m); if (!m.hidden) does(['completed', 'failed'].includes(m.status) ? 'réfléchit' : 'agit'); if (n) bottom(); }
   else if (m.type === 'permission') permission(m);
   else if (m.type === 'agent-note' && live) live.actions.append(el('div', 'note', m.text));
-  else if (m.type === 'text' && live) { live.text += m.text; does('écrit'); pending = pending || requestAnimationFrame(draw); }
+  else if (m.type === 'text' && live) { live.text += m.text; for (const k of running.keys()) if (!k.startsWith('sub:')) running.delete(k); does('écrit'); pending = pending || requestAnimationFrame(draw); }
   else if (m.type === 'done') { live?.box.remove(); live = null; subs.clear(); const n = near(); add(m.item); contextMeter(m.item); retryButton(); if (n) bottom(); }
   else if (m.type === 'error') { live?.box.remove(); live = null; subs.clear(); log.append(el('div', 'error', m.text)); if (m.restore && (m.restore.force || !input.value)) restore(m.restore.text); bottom(); }
   else if (m.type === 'user') { add(m.item); retryButton(); bottom(); }

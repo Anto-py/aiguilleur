@@ -32,6 +32,7 @@ class Chat {
     this.quota = new Quota(ctx.globalState);
     this.store = ctx.globalStorageUri.fsPath;
     this.cwd = path.join(this.store, 'vide');
+    this.components = path.join(this.store, 'composants');
     this.askId = 0;
     const data = (ctx.storageUri || ctx.globalStorageUri).fsPath;
     this.pieces = path.join(data, 'pieces');
@@ -104,6 +105,7 @@ class Chat {
 <div id="quota" aria-label="Quotas"></div><main id="log" aria-live="polite"></main>
 <div id="queue" aria-label="Messages en attente" hidden></div>
 <div id="busy" hidden><span class="rail" aria-hidden="true"><svg viewBox="0 0 34 14" width="34" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2 10h30M10 10c6 0 6-6 12-6h10"/></svg><i></i><i></i></span><span id="busy-text" role="status"></span><span id="busy-time"></span></div>
+<div id="long" hidden><code></code><span></span></div>
 <form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser un fichier)" aria-label="Question"></textarea>
 <div class="bar"><select id="who" aria-label="Service" title="IA qui répond"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
 <select id="model" aria-label="Modèle" title="Modèle de cette IA. « Modèle auto » suit l’ordre des modèles." hidden></select>
@@ -215,7 +217,7 @@ class Chat {
     for (const list of groups.values()) {
       const { provider, root, sub } = list[0], ids = list.map((s) => s.id);
       try {
-        if (provider === 'claude' && !SDK.present()) throw new Error('composant Claude absent');
+        if (provider === 'claude' && !SDK.ready(this.components)) throw new Error('composant Claude absent');
         const cwd = fs.existsSync(root) ? root : this.store;
         const kept = await A.eraseSessions({ provider, ids, root: cwd, cmd: provider === 'codex' ? c.codexPath : c.claudePath, home: path.join(this.store, `codex${sub ? '-sous-agent' : ''}`) });
         if (kept.length) throw new Error('refusé');

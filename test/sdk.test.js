@@ -54,16 +54,42 @@ test('une empreinte fausse ou un chemin qui sort sont refusés, sans rien laisse
 
 test('refuser le téléchargement passe la main à l’IA suivante', async () => {
   const vscode = fake(undefined);
-  await assert.rejects(S.ensure(vscode, undefined, { dir: temp(), get: () => assert.fail('rien ne doit être téléchargé') }), { kind: 'missing' });
+  await assert.rejects(S.ensure(vscode, undefined, temp(), { dir: temp(), get: () => assert.fail('rien ne doit être téléchargé') }), { kind: 'missing' });
 });
 
+const tgz = archive({ 'package/package.json': pkg }), integrity = print(tgz);
+
 test('deux demandes simultanées ne posent qu’une question', async () => {
-  const vscode = fake('Télécharger'), dir = temp();
+  const vscode = fake('Télécharger'), dir = temp(), store = temp();
   let got = 0;
-  const get = async () => { got++; };
-  await Promise.all([S.ensure(vscode, undefined, { dir, get }), S.ensure(vscode, undefined, { dir, get })]);
+  const get = async () => { got++; return tgz; };
+  await Promise.all([S.ensure(vscode, undefined, store, { dir, get, integrity }), S.ensure(vscode, undefined, store, { dir, get, integrity })]);
   assert.equal(got, 1);
   assert.equal(vscode.window.count, 1);
+});
+
+test('après une mise à jour, la copie gardée revient sans question ; les copies périmées partent', async () => {
+  const store = temp(), never = { get: () => assert.fail('rien ne doit être téléchargé'), integrity };
+  fs.mkdirSync(store, { recursive: true });
+  fs.writeFileSync(path.join(store, 'claude-agent-sdk-0.0.1.tgz'), 'vieux');
+  await S.ensure(fake('Télécharger'), undefined, store, { dir: temp(), get: async () => tgz, integrity });
+  assert.deepEqual(fs.readdirSync(store), [`claude-agent-sdk-${S.VERSION}.tgz`]);
+  const vscode = fake(undefined), dir = temp(); // dossier neuf
+  await S.ensure(vscode, undefined, store, { ...never, dir });
+  assert.ok(S.present(dir));
+  assert.equal(vscode.window.count, undefined);
+});
+
+test('une copie abîmée n’est jamais posée : la question revient et la copie est refaite', async () => {
+  const store = temp(), dir = temp(), file = path.join(store, `claude-agent-sdk-${S.VERSION}.tgz`);
+  fs.mkdirSync(store, { recursive: true });
+  fs.writeFileSync(file, archive({ 'package/package.json': pkg, 'package/intrus.js': 'x' }));
+  assert.equal(S.ready(store, { dir, integrity }), false);
+  assert.equal(S.present(dir), false);
+  const vscode = fake('Télécharger');
+  await S.ensure(vscode, undefined, store, { dir, get: async () => tgz, integrity });
+  assert.equal(vscode.window.count, 1);
+  assert.deepEqual(fs.readFileSync(file), tgz);
 });
 
 test('« Arrêter » n’attend pas la réponse à la question', async () => {
@@ -71,7 +97,7 @@ test('« Arrêter » n’attend pas la réponse à la question', async () => {
   let close;
   const vscode = fake();
   vscode.window.showInformationMessage = () => new Promise((r) => { close = r; });
-  const waiting = S.ensure(vscode, stop.signal, { dir: temp() });
+  const waiting = S.ensure(vscode, stop.signal, temp(), { dir: temp() });
   stop.abort();
   await assert.rejects(waiting, { kind: 'cancel' });
   close();

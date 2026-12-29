@@ -12,6 +12,7 @@ const D = require('./delegation');
 const J = require('./decision');
 const R = require('./review');
 const { editedPaths, insideProject, grantKey, networkHost, outsideSandbox, reviewable } = require('./policy');
+const { said } = require('./phrase');
 const { answer, trim, NAMES } = require('./engine');
 const { isReply } = require('./router');
 const { titleOf } = require('./history');
@@ -42,7 +43,7 @@ function describe(call, root) {
   const command = call.kind === 'execute' ? raw.command : undefined;
   const host = networkHost(call);
   const other = !command && !files.length && !host ? JSON.stringify(raw, null, 2) : undefined;
-  return { kind: host ? 'network' : call.kind, title: call.title, command, files, other,
+  return { kind: host ? 'network' : call.kind, title: call.title, phrase: command && said(call), command, files, other,
     repeat: grantKey(call) !== undefined, unsandboxed: !!command && outsideSandbox(raw),
     preview: preview.length > 4000 ? `${preview.slice(0, 4000)}\n… ${preview.length - 4000} caractères de plus, non affichés` : preview };
 }
@@ -161,7 +162,7 @@ class Conversation {
         const secret = action && await this.host.ctx.secrets.get(KEY);
         if (secret) {
           const v = await R.review({ key: secret, model: c.reviewModel, action, signal,
-            asked: this.items.filter((i) => i.role === 'user').map((i) => i.text), previous: [...(this.live?.tools.values() || [])].map((t) => t.title || '') });
+            asked: this.items.filter((i) => i.role === 'user').map((i) => i.text), previous: [...(this.live?.tools.values() || [])].map((t) => t.command || t.title || '') });
           this.host.quota.addOllama(c.reviewModel, v.usage || { input: 0, output: 0 }, c.resetDay);
           if (v.allow) return true;
           reason = v.reason;
@@ -300,7 +301,7 @@ class Conversation {
         const why = e.kind === 'cancel' ? 'arrêt demandé' : e.kind === 'limit' ? 'limite atteinte' : e.message;
         if (e.kind === 'limit') this.host.quota.block(e.provider, e.resetsAt ? e.resetsAt * 1000 : undefined, e.family);
         this.items.push({ role: 'assistant', text: `${e.text ? `${e.text}\n\n` : ''}**Interrompu :** ${why}. Vérifie ce qui a été fait avant de continuer.`,
-          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, notes: [...this.warnings.values()], changed: e.changed, actions: e.actions, read: e.read, ...(this.turn?.subs.length ? { subs: this.turn.subs } : {}) });
+          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, notes: [...this.warnings.values()], changed: e.changed, actions: e.actions, steps: e.steps, read: e.read, ...(this.turn?.subs.length ? { subs: this.turn.subs } : {}) });
         this.post({ type: 'load', items: this.items });
         if (back.length) {
           this.giveBack(back);
@@ -356,7 +357,7 @@ class Conversation {
     return true;
   }
   // La réponse est finie : plus rien ne tourne.
-  settle(turn) { for (const s of turn?.subs || []) if (s.state === 'running' || s.state === 'waiting') Object.assign(s, { state: s.background ? 'launched' : 'stopped', action: undefined }); }
+  settle(turn) { for (const s of turn?.subs || []) if (s.state === 'running' || s.state === 'waiting') Object.assign(s, { state: s.background ? 'launched' : 'stopped', action: undefined, command: undefined }); }
 
   // Qui juge la difficulté, pour une question comme pour une mission.
   decider(c, status, signal, question) {
@@ -428,7 +429,7 @@ class Conversation {
         decide: this.decider(c, status, signal, { text: mission.objectif }),
         messages: [{ role: 'user', content: D.prompt(mission) }], text: mission.objectif,
         status, reserve: c.reserve, order: c.order, enabled: c.enabled, defaults: c.defaults,
-        emit: (e) => { if (e.type === 'start') update({ provider: e.provider, model: e.model, tier: e.tier, action: undefined }); },
+        emit: (e) => { if (e.type === 'start') update({ provider: e.provider, model: e.model, tier: e.tier, action: undefined, command: undefined }); },
         onLimit: (p, at, fam) => this.host.quota.block(p, at ? at * 1000 : undefined, fam),
         ask: async (step, msgs, onText) => {
           const done = await this.call(step, msgs, onText, c, signal, { sub: card, update });
@@ -440,13 +441,13 @@ class Conversation {
       keep(r);
       // Arrêté sur un refus : la mission n'est pas faite.
       update({ state: r.halted ? 'failed' : 'done', error: r.halted ? 'arrêté sur une action refusée' : undefined,
-        provider: r.provider, model: r.model, action: undefined, changed: r.changed, result: r.text.slice(0, 4000) });
+        provider: r.provider, model: r.model, action: undefined, command: undefined, changed: r.changed, result: r.text.slice(0, 4000) });
       const who = `${NAMES[r.provider]}${r.model ? ` (${r.model})` : ''}`;
       return { isError: !!r.halted, text: `Sous-agent : ${who}.${r.halted ? ' Mission non terminée : une action a été refusée.' : ''}\n\n${r.text}\n\nFichiers modifiés, relevés par Aiguilleur : ${r.changed?.join(', ') || 'aucun'}.` };
     } catch (e) {
       keep(e);
       const why = e.kind === 'cancel' ? 'arrêt demandé' : e.message;
-      update({ state: signal.aborted ? 'stopped' : 'failed', action: undefined, error: why, changed: e.changed });
+      update({ state: signal.aborted ? 'stopped' : 'failed', action: undefined, command: undefined, error: why, changed: e.changed });
       return { isError: true, text: `Le sous-agent a échoué : ${why}.${e.changed?.length ? ` Il avait déjà modifié : ${e.changed.join(', ')}. Vérifie avant de refaire.` : ''}` };
     } finally { hold?.resume(); }
   }
@@ -459,7 +460,7 @@ class Conversation {
     // Dans un dossier approuvé, chaque IA agit ; sinon, elle ne fait que répondre.
     const root = projectRoot();
     // Les agents Claude et Ollama passent par le SDK d'Anthropic, téléchargé à la première demande.
-    if (root && (step.provider === 'claude' || step.provider === 'ollama')) await SDK.ensure(vscode, signal);
+    if (root && (step.provider === 'claude' || step.provider === 'ollama')) await SDK.ensure(vscode, signal, this.host.components);
     // Antigravity et Ollama ont un dossier par conversation, avec leurs sessions, effacé avec elle.
     // Celui de Codex, trop lourd (36 Mo d'extensions), est commun.
     const home = (name) => path.join(name === 'codex' ? this.host.store : this.host.sessionsDir(this.id), `${name}${sub ? '-sous-agent' : ''}`);
@@ -473,7 +474,7 @@ class Conversation {
       onSession: (id) => { if (root && ['claude', 'codex'].includes(step.provider)) this.opened.push({ provider: step.provider, id, root, ...(sub ? { sub: true } : {}) }); },
       onChange: (files) => this.host.touch(this, files.map((f) => realPath(path.resolve(root, f)))),
       onSubagent: sub ? undefined : (s) => this.internal(s, step.provider),
-      onTool: sub ? (tool) => { if (!tool.hidden) update({ action: tool.title }); } : (tool) => this.post({ type: 'tool', ...tool }),
+      onTool: sub ? (tool) => { if (!tool.hidden) update({ action: tool.title, command: A.runningCommand(sub.command, tool) }); } : (tool) => this.post({ type: 'tool', ...tool }),
       onNote: sub ? (note) => update({ note }) : (text) => this.post({ type: 'agent-note', text }),
       onContext: sub ? () => {} : (context) => this.post({ type: 'context', context }),
       onPermission: sub ? async (call) => {
