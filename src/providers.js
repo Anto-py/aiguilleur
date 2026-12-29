@@ -7,6 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { limitFamily } = require('./quota');
+const { AGY_LEVEL, baseModel } = require('./router');
 
 const WIN = process.platform === 'win32';
 const SYSTEM = 'Tu es un assistant dans un chat, surtout pour le code et les fichiers d’un projet. Réponds dans la langue de la question, directement et en Markdown. Tu ne modifies aucun fichier et ne lances aucune commande : tu proposes ce qu’il faut copier ou faire.';
@@ -156,11 +157,13 @@ const LABELS = { low: 'légère', medium: 'moyenne', high: 'forte', xhigh: 'trè
 function antigravityEffort(model, effort, known = []) {
   if (!effort) return { model, args: [] };
   if (!model) return { model, args: ['--effort', effort] };
-  const found = /^(.+)-(low|medium|high|xhigh|max)$/.exec(model);
+  // Un nom sans niveau est accepté aussi : le modèle prend alors le sien.
+  const found = AGY_LEVEL.exec(model) || (known.some((m) => m !== model && baseModel('antigravity', m) === model) ? [model, model] : null);
   if (!found) return { model, args: [], note: 'Antigravity : ce modèle n’a pas de réglage de réflexion.' };
   // Sans la liste, on s'arrête à « forte », que tous les modèles à niveaux proposent.
   const exists = (l) => (known.length ? known.includes(`${found[1]}-${l}`) : EFFORT_LEVELS.indexOf(l) <= 2);
   const level = EFFORT_LEVELS.slice(0, EFFORT_LEVELS.indexOf(effort) + 1).reverse().find(exists) || found[2];
+  if (!level) return { model, args: [], note: 'Antigravity : ce niveau n’existe pas pour ce modèle, il garde le sien.' };
   const note = level === effort ? undefined : `Antigravity : réflexion ${LABELS[level]}, le maximum de ce modèle.`;
   return { model: `${found[1]}-${level}`, args: [], note };
 }
@@ -254,9 +257,13 @@ async function ollamaContextSize(model, baseUrl = 'https://ollama.com') {
   return contextSizes.get(model);
 }
 
-// Modèle de décision : renvoie une option et ses probabilités, sans rédiger de texte.
-async function decideTier({ text, attached, previousQuestion, previousTier, previousAnswer, model, key, signal, timeoutMs = 5000, baseUrl = 'https://ollama.com' }) {
-  if (!key) throw new ProviderError('auth', 'clé Ollama absente');
+// Ce qu'un modèle de décision doit savoir, quel que soit le service qui l'héberge (voir aussi decision.js).
+const CRITERIA = {
+  simple: 'A small model is enough: a factual or definition question, translation, rewording, small talk; moving, renaming or sorting files, creating folders.',
+  moyenne: 'Needs a competent model: keeping files up to date; session wrap-up (/wrapup, closing a session, updating the journal); committing, pushing, syncing, or publishing changes or repositories (even after a difficult task); writing or fixing code that does not touch stored data; explaining or comparing.',
+  difficile: 'Needs the best model: designing a software project; anything touching data (database, schema, migration, saving or deleting records); an unexplained failure; security, user login, payment, server or production infrastructure deployment; proof, large refactoring, or a short question with a deep or counter-intuitive answer.',
+};
+function judging({ text, attached, previousQuestion, previousTier, previousAnswer }) {
   const t = String(text);
   const state = { question: t.length > 6000 ? `${t.slice(0, 4000)}\n[…]\n${t.slice(-2000)}` : t };
   if (attached) state.attached_code = `${attached.lang}, ${attached.code.length} characters (content not shown)`;
@@ -264,17 +271,18 @@ async function decideTier({ text, attached, previousQuestion, previousTier, prev
   // Une éventuelle proposition se trouve à la fin de la réponse.
   if (previousAnswer) state.previous_answer_end = String(previousAnswer).slice(-800);
   const follow = previousAnswer ? ' `previous_answer_end` closes the last answer. Use it only if `question` depends on it (yes, no, "the second one", "and the other file?"): then judge the work it accepts, refuses or asks for there. Otherwise ignore it.' : '';
+  return { state, instructions: 'How capable must an AI model be to handle `question` correctly? Judge the nature of the work and what a mistake would cost, not the wording or the length. Judge the request itself: a cosmetic change in a project that has a database does not touch data, while adding a saved field does, even if no database is mentioned. If it only makes sense as a follow-up, take the previous question into account.' + follow };
+}
+
+// Clef, le modèle de décision d'Ollama : renvoie une option et ses probabilités, sans rédiger de texte.
+async function decideTier({ model, key, signal, timeoutMs = 5000, baseUrl = 'https://ollama.com', ...question }) {
+  if (!key) throw new ProviderError('auth', 'clé Ollama absente');
+  const { state, instructions } = judging(question);
   const limit = AbortSignal.timeout(timeoutMs);
   const res = await fetch(`${baseUrl}/v1/systemone`, {
     method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, limit]) : limit,
     headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model, state, questions: { tier: { type: 'choice',
-      instructions: 'How capable must an AI model be to handle `question` correctly? Judge the nature of the work and what a mistake would cost, not the wording or the length. Judge the request itself: a cosmetic change in a project that has a database does not touch data, while adding a saved field does, even if no database is mentioned. If it only makes sense as a follow-up, take the previous question into account.' + follow,
-      criteria: {
-        simple: 'A small model is enough: a factual or definition question, translation, rewording, small talk; moving, renaming or sorting files, creating folders.',
-        moyenne: 'Needs a competent model: keeping files up to date; session wrap-up (/wrapup, closing a session, updating the journal); committing, pushing, syncing, or publishing changes or repositories (even after a difficult task); writing or fixing code that does not touch stored data; explaining or comparing.',
-        difficile: 'Needs the best model: designing a software project; anything touching data (database, schema, migration, saving or deleting records); an unexplained failure; security, user login, payment, server or production infrastructure deployment; proof, large refactoring, or a short question with a deep or counter-intuitive answer.',
-      } } } }),
+    body: JSON.stringify({ model, state, questions: { tier: { type: 'choice', instructions, criteria: CRITERIA } } }),
   });
   if (!res.ok) throw new ProviderError('error', `Ollama ${res.status}`);
   const j = await res.json(), a = j.answers?.tier;
@@ -318,4 +326,4 @@ async function antigravityUsage(cmd, cwd) {
   return doc;
 }
 
-module.exports = { MISSED, SYSTEM, askClaude, askAntigravity, antigravityEffort, askOllama, ollamaContextSize, decideTier, listOllamaModels, listAntigravityModels, parseAntigravityModels, antigravityUsage, findExecutable, launch, kill, transcript, classifyError, ProviderError, LIMIT };
+module.exports = { MISSED, SYSTEM, CRITERIA, judging, askClaude, askAntigravity, antigravityEffort, askOllama, ollamaContextSize, decideTier, listOllamaModels, listAntigravityModels, parseAntigravityModels, antigravityUsage, findExecutable, launch, kill, transcript, classifyError, ProviderError, LIMIT };

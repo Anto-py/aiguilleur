@@ -74,16 +74,26 @@ test('Claude : un refus ou un usage payant bloque le service', () => {
   }
 });
 
-test('Antigravity : le groupe lu dépend du modèle, et un quota vide bloque', () => {
-  const doc = { command: { data: { groups: [
-    { name: 'Gemini', buckets: [{ window: 'jour', remaining_fraction: 0.7 }] },
-    { name: 'Claude et GPT', buckets: [{ window: 'jour', remaining_fraction: 0 }] },
-  ] } } };
-  const q = new Quota(store());
-  assert.equal(q.fromAntigravity(doc, 'gemini-pro'), true);
-  assert.equal(q.status(cfg).antigravity.remaining, 0.7);
-  q.fromAntigravity(doc, 'claude-opus');
-  assert.equal(q.status(cfg).antigravity.blocked, true);
+test('Antigravity : deux quotas séparés, Gemini et Claude', () => {
+  const doc = (gemini, claude) => ({ command: { data: { groups: [
+    { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: gemini }] },
+    { name: 'Claude and GPT models', buckets: [{ window: 'weekly', remaining_fraction: claude }] },
+  ] } } });
+  const q = new Quota(store()), read = () => q.status(cfg).antigravity;
+  assert.equal(q.fromAntigravity(doc(0.7, 0)), true);
+  assert.equal(read().remaining, 0.7);
+  assert.equal(read().blocked, false);
+  assert.equal(read().models.claude.blocked, true);
+  q.fromAntigravity(doc(0, 0.4));
+  assert.equal(read().blocked, true);
+  assert.deepEqual(read().models.claude, { remaining: 0.4 });
+  // Une réponse de Claude ne dit rien du quota de Gemini, ni l'inverse.
+  q.unblock('antigravity', 'claude-opus-5-5-high');
+  assert.equal(read().blocked, true);
+  q.block('antigravity', undefined, 'claude');
+  q.unblock('antigravity', 'gemini-4-neon');
+  assert.equal(read().blocked, false);
+  assert.equal(read().models.claude.blocked, true);
 });
 
 test('Antigravity : une réponse illisible ne change rien', () => {

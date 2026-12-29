@@ -134,7 +134,7 @@ function retryButton() {
   if (busy || !last?.classList.contains('bot') || (last.dataset.acted && !resume)) return;
   const b = el('button', 'ghost retry', resume ? 'Continuer' : 'Relancer avec plus fort'); b.type = 'button';
   if (resume) b.title = 'En « Auto », une autre IA reprend. Pour l’imposer, choisis-la dans la liste du bas.';
-  b.onclick = () => tell(resume ? { type: 'continue', forced: $('who').value } : { type: 'retry' });
+  b.onclick = () => tell(resume ? { type: 'continue', ...choice() } : { type: 'retry' });
   last.append(b);
 }
 const bottom = () => { log.scrollTop = log.scrollHeight; };
@@ -176,7 +176,25 @@ function choices(services) {
   const who = $('who'), current = who.value;
   who.replaceChildren(...['', ...services].map((p) => { const o = el('option', '', p ? NAMES[p] : 'Auto'); o.value = p; return o; }));
   who.value = services.includes(current) ? current : '';
+  if (who.value !== current) models();
 }
+// Le modèle de l'IA choisie, retenu pour chacune. Sans objet en « Auto ».
+const lists = {}, picked = {};
+const choice = () => { const forced = $('who').value; return { forced, model: (forced && picked[forced]) || undefined }; };
+function models() {
+  const p = $('who').value, box = $('model'), list = lists[p];
+  box.hidden = !p;
+  if (!p) return;
+  // Un modèle retiré par le service n'est plus proposé ; une liste vide est une panne, le choix reste.
+  if (list?.length && picked[p] && !list.includes(picked[p])) delete picked[p];
+  const names = list?.length ? list : picked[p] ? [picked[p]] : [];
+  const first = el('option', '', !list ? 'Modèles…' : list.length ? 'Modèle auto' : 'Modèle auto (liste indisponible)');
+  first.value = '';
+  box.replaceChildren(first, ...names.map((m) => { const o = el('option', '', m); o.value = m; return o; }));
+  box.value = picked[p] || '';
+}
+$('who').onchange = () => { models(); if ($('who').value) tell({ type: 'models', provider: $('who').value }); };
+$('model').onchange = () => { picked[$('who').value] = $('model').value; };
 const BRIEF = { claude: 'Claude', antigravity: 'Antigravity', ollama: 'Ollama', codex: 'Codex' };
 // Une ligne pour toutes les IA ; l'infobulle donne le détail.
 function quota(st, services) {
@@ -194,6 +212,8 @@ function quota(st, services) {
       if (families.length) { brief += ' ⚠'; label += `, ${families.join(', ')} bloqué`; }
       if (s.reset) label += `. Remise à zéro : ${when(s.reset)}`;
     }
+    const apart = p === 'antigravity' && s.models?.claude;
+    if (apart?.remaining !== undefined && !apart.blocked) label += `. Ses modèles Claude, au quota séparé : ${Math.round(apart.remaining * 100)} % restant`;
     d.title = `${NAMES[p]} : ${label}`;
     d.append(el('b', '', BRIEF[p]), el('span', '', brief), m); q.append(d);
   }
@@ -291,7 +311,7 @@ addEventListener('resize', grow);
 // L'extension affiche la question, ou la met en file si une réponse est en cours.
 function submit() {
   const text = input.value.trim(); if (!text) return;
-  tell({ type: 'ask', text, forced: $('who').value });
+  tell({ type: 'ask', text, ...choice() });
   input.value = ''; grow();
 }
 // Le bouton arrête pendant une réponse ; Entrée envoie toujours.
@@ -368,6 +388,7 @@ addEventListener('message', ({ data: m }) => {
   else if (m.type === 'done') { live?.box.remove(); live = null; subs.clear(); const n = near(); add(m.item); contextMeter(m.item); retryButton(); if (n) bottom(); }
   else if (m.type === 'error') { live?.box.remove(); live = null; subs.clear(); log.append(el('div', 'error', m.text)); if (m.restore && (m.restore.force || !input.value)) restore(m.restore.text); bottom(); }
   else if (m.type === 'user') { add(m.item); retryButton(); bottom(); }
+  else if (m.type === 'models') { lists[m.provider] = m.models; if (m.provider === $('who').value) models(); }
   else if (m.type === 'queue') queued(m.items);
   else if (m.type === 'restore') restore(m.text);
   else if (m.type === 'pending') chips(m.files);

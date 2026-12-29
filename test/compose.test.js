@@ -29,14 +29,14 @@ test('currentPreset : reconnaît l’ordre par défaut et les préréglages, mê
   assert.equal(currentPreset({ simple: ['codex'] }, all), '');
 });
 
-test('sanitizeOrder : retire doublons, services inconnus et modèles Claude sur Antigravity', () => {
+test('sanitizeOrder : retire doublons et services inconnus, garde les modèles Claude d’Antigravity', () => {
   const clean = sanitizeOrder({
     simple: [' ollama:gemma4:31b ', 'ollama:gemma4:31b', 'inconnu:x', 'antigravity:claude-opus', 'codex'],
     moyenne: ['claude:sonnet'],
     difficile: [],
   });
   assert.deepEqual(clean, {
-    simple: ['ollama:gemma4:31b', 'codex'],
+    simple: ['ollama:gemma4:31b', 'antigravity:claude-opus', 'codex'],
     moyenne: ['claude:sonnet'],
     difficile: [],
   });
@@ -66,11 +66,13 @@ test('available : les variantes Antigravity sont regroupées en un modèle avec 
   const neon = agy.items.filter((i) => i.model?.startsWith('gemini-4-neon'));
   assert.equal(neon.length, 1);
   assert.deepEqual(neon[0].efforts, ['low', 'medium', 'high', 'xhigh']);
-  assert.equal(neon[0].entry, 'antigravity:gemini-4-neon-low');
+  assert.equal(neon[0].entry, 'antigravity:gemini-4-neon');
   const orchestrator = agy.items.find((i) => i.model === 'gemini-pro-orchestrator-neon');
   assert.equal(orchestrator.efforts, undefined);
   assert.equal(orchestrator.entry, 'antigravity:gemini-pro-orchestrator-neon');
-  assert.ok(!agy.items.some((i) => i.entry?.includes('claude-opus')));
+  assert.deepEqual(agy.items.find((i) => i.model === 'claude-opus-5-5').efforts, ['high']);
+  // Le modèle par défaut : tous les niveaux annoncés, ou ceux du modèle réglé.
+  assert.deepEqual(agy.items[0].efforts, ['low', 'medium', 'high', 'xhigh']);
 });
 
 test('available : interroge les services en parallèle et regroupe par fournisseur', async () => {
@@ -95,7 +97,7 @@ test('available : interroge les services en parallèle et regroupe par fournisse
   assert.deepEqual(res.missing, ['Codex']);
   assert.deepEqual(res.groups.map((g) => g.provider), ['ollama', 'antigravity', 'codex', 'claude']);
   const agy = res.groups.find((g) => g.provider === 'antigravity');
-  assert.ok(!agy.items.some((i) => i.entry.includes('claude')));
+  assert.deepEqual(agy.items.map((i) => i.entry), ['antigravity', 'antigravity:gemini-4-neon', 'antigravity:claude-sonnet-4']);
 });
 
 test('ComposeEditor : met en cache les modèles et recharge seulement après TTL ou actualisation forcée', async () => {
@@ -279,4 +281,21 @@ test('available : niveaux annoncés par Codex, tous pour Claude, aucun pour Olla
   assert.deepEqual(of('codex:b'), []);
   assert.equal(of('claude:opus').length, 5);
   assert.equal(of('ollama:gemma4:31b'), undefined);
+});
+
+test('Antigravity : un modèle sans niveau, ou un niveau sans modèle', () => {
+  const { parseEntry } = require('../src/router');
+  assert.deepEqual(parseEntry('antigravity@high'), { provider: 'antigravity', model: undefined, effort: 'high' });
+  // Une seule écriture du niveau quand le modèle est nommé.
+  assert.equal(parseEntry('antigravity:gemini-4-neon-high').effort, undefined);
+  assert.deepEqual(sanitizeOrder({ simple: ['antigravity@high', 'antigravity', 'antigravity:gemini-4-neon', 'antigravity:gemini-4-neon-low'] }).simple,
+    ['antigravity@high', 'antigravity:gemini-4-neon']);
+});
+
+test('available : le modèle par défaut réglé pour Antigravity donne ses niveaux', async () => {
+  const res = await available({
+    P: { listAntigravityModels: async () => ['gemini-4-neon-xhigh', 'gemini-4-carbon-low', 'gemini-4-carbon-high'] },
+    c: { enabled: { antigravity: true }, defaults: { antigravity: 'gemini-4-carbon-high' } },
+  });
+  assert.deepEqual(res.items[0].efforts, ['low', 'high']);
 });

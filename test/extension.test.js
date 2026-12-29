@@ -89,6 +89,23 @@ test('Ollama désactivé : ni réponse, ni modèle de décision', async () => {
   assert.ok(c.calls.includes('claude'));
 });
 
+test('modèle de décision pris ailleurs : utilisé même sans Ollama ; muet, les règles jugent et c’est dit', async () => {
+  const orig = global.fetch, sent = [];
+  let word = 'simple';
+  global.fetch = async (url, init) => { sent.push([url, JSON.parse(init.body).model]); return { ok: true, json: async () => ({ choices: [{ message: { content: word } }] }) }; };
+  try {
+    const c = await chat({ 'ollama.enabled': false, 'decision.mode': 'adresse', 'decision.url': 'https://api.exemple.com/v1', 'decision.customModel': 'juge', 'order.simple': ['claude'], 'order.moyenne': ['codex'] });
+    const last = () => c.posted.filter((m) => m.type === 'done').at(-1).item;
+    await c.ask('');
+    assert.deepEqual(sent, [['https://api.exemple.com/v1/chat/completions', 'juge']]);
+    assert.deepEqual([last().tier, last().reasons], ['simple', ['jugée par juge']]);
+    assert.ok(!c.calls.includes('décision'));
+    word = 'Bonjour';
+    await c.ask('');
+    assert.match(last().reasons.join(), /règles locales, modèle de décision indisponible : juge n’a pas répondu/);
+  } finally { global.fetch = orig; Object.assign(settings, { 'decision.url': undefined, 'decision.customModel': undefined }); }
+});
+
 test('retour sur « Auto » après une IA imposée : le modèle de décision juge à nouveau', async () => {
   const c = await chat({ 'order.difficile': ['codex'] });
   const judged = () => c.calls.filter((n) => n === 'décision').length;
@@ -131,10 +148,34 @@ test('le modèle de l’entrée est celui qui est demandé au service', async ()
   }
 });
 
-test('un modèle Claude réglé pour Antigravity n’est pas utilisé', async () => {
+test('le modèle réglé pour Antigravity sert aux entrées sans modèle, Claude compris', async () => {
   const c = await chat({ 'order.difficile': ['antigravity'], 'antigravity.model': 'claude-opus-5-5-high' });
   await c.ask();
-  assert.deepEqual(c.asked, ['']);
+  assert.deepEqual(c.asked, ['claude-opus-5-5-high']);
+});
+
+test('le modèle choisi dans le panneau est demandé, même après une attente ; sans IA imposée, il est ignoré', async () => {
+  const c = await chat({ 'order.difficile': ['claude:opus'] });
+  await provider.onMessage({ type: 'ask', text: 'question', forced: 'ollama', model: 'petit:1' });
+  await provider.onMessage({ type: 'ask', text: 'question', forced: '', model: 'petit:1' });
+  const first = provider.onMessage({ type: 'ask', text: 'question', forced: 'claude', model: 'haiku' });
+  await provider.onMessage({ type: 'ask', text: 'question', forced: 'claude', model: 'sonnet' });
+  await first;
+  assert.deepEqual(c.asked, ['petit:1', 'opus', 'haiku', 'sonnet']);
+});
+
+test('le menu des modèles n’interroge que l’IA choisie, une fois, et seulement si elle est activée', async () => {
+  const c = await chat({ 'codex.enabled': false });
+  let asked = 0;
+  P.listOllamaModels = async () => { throw new Error('ne doit pas être appelé'); };
+  P.listAntigravityModels = async () => { asked += 1; return ['gemini-4-neon-low', 'gemini-4-neon-high', 'claude-opus-5-5-high']; };
+  const models = async (p) => { await provider.onMessage({ type: 'models', provider: p }); return c.posted.at(-1); };
+  assert.deepEqual(await models('antigravity'), { type: 'models', provider: 'antigravity', models: ['gemini-4-neon', 'claude-opus-5-5'] });
+  await models('antigravity');
+  assert.equal(asked, 1);
+  assert.deepEqual((await models('codex')).models, []);
+  assert.deepEqual((await models('inconnue')).models, []);
+  settings['codex.enabled'] = true;
 });
 
 test('composer l’ordre : ouvre un onglet dédié, réutilisé ensuite, et enregistre sur demande', async () => {
@@ -146,7 +187,7 @@ test('composer l’ordre : ouvre un onglet dédié, réutilisé ensuite, et enre
   await panel.receive({ type: 'ready' });
   const modelsMsg = panel.posted.find((m) => m.type === 'models');
   const allEntries = modelsMsg.groups.flatMap((g) => g.items.map((i) => i.entry));
-  assert.ok(!allEntries.some((e) => e.startsWith('antigravity:claude')));
+  assert.ok(allEntries.includes('antigravity:claude-opus-5-5'));
   await panel.receive({ type: 'save', order: { simple: ['ollama:petit:1'], moyenne: ['codex'], difficile: ['claude:opus', 'antigravity:gemini-4-neon-high'] } });
   assert.deepEqual(settings['order.difficile'], ['claude:opus', 'antigravity:gemini-4-neon-high']);
   await commands['aiguilleur.composeOrder']();

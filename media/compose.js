@@ -30,8 +30,9 @@ let filters = { simple: '', moyenne: '', difficile: '' };
 let dragState = null;
 
 // Même écriture que dans src/router.js : « ia », « ia:modèle », puis « @niveau » pour Claude et Codex.
-// Chez Antigravity, le niveau de réflexion fait partie du nom du modèle (« gemini-4-neon-high »).
-const EFFORT_SUFFIX = /^((?:claude|codex)(?::[^@]*)?)@(low|medium|high|xhigh|max)$/;
+// Chez Antigravity, le niveau de réflexion fait partie du nom du modèle (« gemini-4-neon-high ») ;
+// « antigravity@high » ne sert qu'au modèle par défaut.
+const EFFORT_SUFFIX = /^((?:claude|codex)(?::[^@]*)?|antigravity)@(low|medium|high|xhigh|max)$/;
 const AGY_LEVEL = /^(.+)-(low|medium|high|xhigh|max)$/;
 const EFFORT_NAMES = { low: 'légère', medium: 'moyenne', high: 'forte', xhigh: 'très forte', max: 'maximale' };
 
@@ -121,12 +122,14 @@ function badgesFor(entry, tier) {
     out.push({ text: 'désactivé', cls: 'warn', title: 'Ce service est désactivé dans les réglages.' });
   }
   const st = status[provider] || {};
-  const fam = provider === 'claude' ? family(model) : undefined;
+  // Les modèles Claude d'Antigravity ont un quota à part, sans lien avec celui des autres.
+  const apart = provider === 'antigravity' && /^(claude|gpt)/i.test(model);
+  const fam = provider === 'claude' ? family(model) : apart ? 'claude' : undefined;
   const own = fam ? st.models?.[fam] : undefined;
-  if (st.blocked || own?.blocked) {
+  if ((st.blocked && !apart) || own?.blocked) {
     out.push({ text: 'bloqué', cls: 'off', title: 'Limite atteinte pour ce service ou cette famille de modèles.' });
   } else {
-    const rem = own?.remaining !== undefined ? own.remaining : st.remaining;
+    const rem = own?.remaining !== undefined ? own.remaining : apart ? undefined : st.remaining;
     if (typeof rem === 'number') {
       const pct = Math.round(rem * 100);
       out.push({ text: `${pct} %`, cls: pct < 20 ? 'low' : 'ok', title: `${pct} % de quota restant.` });
@@ -168,8 +171,8 @@ const usedIn = (tier) => new Set(currentDraft()[tier].map((e) => parseEntry(e).b
 
 function setEffort(tier, index, effort) {
   const list = currentDraft()[tier];
-  const { provider, base } = parseEntry(list[index]);
-  list[index] = effort ? (provider === 'antigravity' ? `${base}-${effort}` : `${base}@${effort}`) : base;
+  const { provider, model, base } = parseEntry(list[index]);
+  list[index] = effort ? (provider === 'antigravity' && model ? `${base}-${effort}` : `${base}@${effort}`) : base;
   setStatus('');
   renderColumn(tier);
   updateControls();
@@ -181,7 +184,7 @@ function effortsFor(provider, base, model, effort) {
   if (provider === 'antigravity') {
     const found = groups.find((g) => g.provider === 'antigravity')?.items.find((it) => it.model === model && it.efforts?.length);
     if (found) return found.efforts;
-    return effort ? Object.keys(EFFORT_NAMES) : [];
+    return effort || !model ? Object.keys(EFFORT_NAMES) : [];
   }
   if (provider !== 'claude' && provider !== 'codex') return [];
   const found = groups.find((g) => g.provider === provider)?.items.find((it) => it.entry === base);
@@ -197,10 +200,7 @@ function effortSelect(tier, index) {
   const select = el('select', 'effort-select');
   select.setAttribute('aria-label', `Réflexion de ${NAMES[provider]} ${model || 'modèle par défaut'}`);
   select.title = 'Niveau de réflexion de ce modèle. Le menu du panneau, s’il n’est pas sur « auto », l’emporte.';
-  // Chez Antigravity, le niveau fait partie du nom du modèle : pas de choix « par défaut ».
-  const agy = provider === 'antigravity';
-  const values = agy && effort ? choices : ['', ...choices];
-  for (const value of values) {
+  for (const value of ['', ...choices]) {
     const o = el('option', '', `Réflexion ${value ? EFFORT_NAMES[value] : 'par défaut'}`);
     o.value = value;
     select.append(o);

@@ -9,9 +9,10 @@ const P = require('./providers');
 const A = require('./agent');
 const SDK = require('./sdk');
 const D = require('./delegation');
+const J = require('./decision');
 const { editedPaths, insideProject } = require('./policy');
 const { answer, trim, NAMES } = require('./engine');
-const { excluded, isReply } = require('./router');
+const { isReply } = require('./router');
 const { titleOf } = require('./history');
 const { KEY, cfg, folder, projectRoot } = require('./config');
 
@@ -154,9 +155,9 @@ class Conversation {
     this.addPiece(() => ({ id: F.newId(), kind: 'text', name: path.basename(ed.document.fileName) + (sel ? ' (sélection)' : ''), lang: ed.document.languageId, code }));
   }
 
-  async ask({ text, forced }) {
+  async ask({ text, forced, model }) {
     if (!String(text).trim()) return;
-    const question = { text, forced, files: this.pending };
+    const question = { text, forced, model, files: this.pending };
     this.pending = [];
     this.postPending();
     // Une réponse est en cours : la question attend son tour, avec ses pièces et l'IA choisie.
@@ -164,11 +165,11 @@ class Conversation {
     await this.execute(this.enter(question));
   }
   // La question entre dans la conversation et s'affiche.
-  enter({ text, files, forced }) {
+  enter({ text, files, forced, model }) {
     const item = { role: 'user', text, files };
     this.items.push(item);
     this.post({ type: 'user', item });
-    return { forced };
+    return { forced, model };
   }
   postQueue() { this.post({ type: 'queue', items: this.queue.map(({ id, text, files }) => ({ id, text, files: files.map((f) => f.name) })) }); }
   // Rend des questions non envoyées : leurs pièces à la prochaine question, leur texte au champ de saisie.
@@ -195,14 +196,14 @@ class Conversation {
     await this.execute({ minTier: last.tier });
   }
 
-  async resume(forced) {
+  async resume(forced, model) {
     if (this.abort || !this.items[this.items.length - 1]?.interrupted) return;
     this.items.push({ role: 'user', text: RESUME, handoff: true });
     this.post({ type: 'load', items: this.items });
-    await this.execute({ forced });
+    await this.execute({ forced, model });
   }
 
-  async execute({ forced, minTier }) {
+  async execute({ forced, model, minTier }) {
     const abort = (this.abort = new AbortController());
     this.live = { since: Date.now(), text: '', tools: new Map(), notes: [] };
     this.touched.clear(); this.warnings.clear();
@@ -250,7 +251,8 @@ class Conversation {
         messages, text: user.text, attachedChars: chars, previousTier: prev?.tier,
         resume: stopped && { tier: stopped.tier, exclude: stopped.provider },
         direct: asked && c.delegation && !!projectRoot(),
-        forced: forced || undefined, minTier, status, reserve: c.reserve, order: c.order, enabled: c.enabled,
+        forced: forced || undefined, model: forced && typeof model === 'string' ? model : undefined,
+        minTier, status, reserve: c.reserve, order: c.order, enabled: c.enabled, defaults: c.defaults,
         emit: (e) => { if (e.type === 'start') tier = e.tier; this.post(e); },
         onLimit: (p, at, fam) => this.host.quota.block(p, at ? at * 1000 : undefined, fam),
         ask: (step, msgs, onText) => this.orchestrate(step, msgs, onText, c, abort.signal, { turn, give: tier === 'difficile' || asked }),
@@ -330,10 +332,14 @@ class Conversation {
 
   // Qui juge la difficulté, pour une question comme pour une mission.
   decider(c, status, signal, question) {
-    // Le modèle de décision tourne sur Ollama : désactiver Ollama le coupe aussi.
+    if (c.decisionMode === 'adresse') {
+      return async () => J.decideElsewhere({ ...question, url: c.decisionUrl, model: c.decisionCustomModel,
+        key: await this.host.ctx.secrets.get(J.keyName(c.decisionUrl)), signal, timeoutMs: c.decisionTimeoutMs });
+    }
+    // Clef tourne sur Ollama : désactiver Ollama le coupe aussi.
     if (c.decisionMode !== 'modele' || !c.enabled.ollama || status.ollama.blocked) return undefined;
     return async () => {
-      const d = await P.decideTier({ ...question, model: c.decisionModel, key: await this.host.ctx.secrets.get(KEY), signal });
+      const d = await P.decideTier({ ...question, model: c.decisionModel, key: await this.host.ctx.secrets.get(KEY), signal, timeoutMs: c.decisionTimeoutMs });
       this.host.quota.addOllama(c.decisionModel, d.usage, c.resetDay);
       return d;
     };
@@ -393,7 +399,7 @@ class Conversation {
       const r = await answer({
         decide: this.decider(c, status, signal, { text: mission.objectif }),
         messages: [{ role: 'user', content: D.prompt(mission) }], text: mission.objectif,
-        status, reserve: c.reserve, order: c.order, enabled: c.enabled,
+        status, reserve: c.reserve, order: c.order, enabled: c.enabled, defaults: c.defaults,
         emit: (e) => { if (e.type === 'start') update({ provider: e.provider, model: e.model, tier: e.tier, action: undefined }); },
         onLimit: (p, at, fam) => this.host.quota.block(p, at ? at * 1000 : undefined, fam),
         ask: async (step, msgs, onText) => {
@@ -468,8 +474,7 @@ class Conversation {
       r = root ? await A.askClaudeAgent({ ...claude, ...agent, extraDirs }) : await P.askClaude(claude);
       if (overage) return r;
     } else if (step.provider === 'antigravity') {
-      const chosen = step.model || c.agyModel;
-      const agy = { ...base, cmd: c.agyPath, model: excluded('antigravity', chosen) ? '' : chosen };
+      const agy = { ...base, cmd: c.agyPath, model: step.model };
       // En chat, Antigravity ne dit pas la taille de sa fenêtre : demandée à part, pendant la réponse.
       const size = root ? undefined : A.antigravityContextSize({ cmd: c.agyPath, cwd: this.host.cwd, home: home('antigravity'), model: agy.model });
       r = root ? await A.askAntigravityAgent({ ...agy, ...agent, home: home('antigravity') }) : await P.askAntigravity(agy);

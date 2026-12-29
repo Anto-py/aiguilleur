@@ -2,7 +2,7 @@
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
   "description": "Agent qui répartit les demandes entre Claude Code, Antigravity, Codex et Ollama Cloud selon la difficulté et les quotas.",
-  "version": "0.13.0",
+  "version": "0.15.0",
   "publisher": "local",
   "author": "Antonin Bareau (https://antoninbareau.eu)",
   "repository": {
@@ -59,6 +59,10 @@
         "title": "Aiguilleur : Choisir les modèles Ollama"
       },
       {
+        "command": "aiguilleur.configureDecision",
+        "title": "Aiguilleur : Choisir le modèle de décision"
+      },
+      {
         "command": "aiguilleur.refresh",
         "title": "Aiguilleur : Actualiser les quotas",
         "icon": "$(refresh)"
@@ -111,6 +115,11 @@
         },
         {
           "command": "aiguilleur.composeOrder",
+          "when": "view == aiguilleur.chat",
+          "group": "2_x"
+        },
+        {
+          "command": "aiguilleur.configureDecision",
           "when": "view == aiguilleur.chat",
           "group": "2_x"
         }
@@ -180,8 +189,8 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^((ollama|antigravity)(:.+)?|(codex|claude)(:[^@]+)?(@(low|medium|high|xhigh|max))?)$",
-            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex. Claude et Codex acceptent « @low », « @medium », « @high », « @xhigh » ou « @max »."
+            "pattern": "^(ollama(:.+)?|antigravity(:.+|@(low|medium|high|xhigh|max))?|(codex|claude)(:[^@]+)?(@(low|medium|high|xhigh|max))?)$",
+            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex. Claude, Codex et « antigravity » sans modèle acceptent « @low », « @medium », « @high », « @xhigh » ou « @max »."
           },
           "uniqueItems": true,
           "default": [
@@ -192,14 +201,14 @@
           ],
           "scope": "machine",
           "order": 5,
-          "description": "Tâche simple : entrées « ia » ou « ia:modèle ». Parmi les IA dont le quota est lu, celle à qui il reste le plus passe d’abord ; les autres gardent leur place. Essayées ensuite de haut en bas, avec « @niveau » de réflexion possible pour Claude et Codex. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
+          "description": "Tâche simple : entrées « ia » ou « ia:modèle ». Parmi les IA dont le quota est lu, celle à qui il reste le plus passe d’abord ; les autres gardent leur place. Essayées ensuite de haut en bas, avec « @niveau » de réflexion possible pour Claude, Codex et « antigravity » sans modèle. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles »."
         },
         "aiguilleur.order.moyenne": {
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^((ollama|antigravity)(:.+)?|(codex|claude)(:[^@]+)?(@(low|medium|high|xhigh|max))?)$",
-            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex. Claude et Codex acceptent « @low », « @medium », « @high », « @xhigh » ou « @max »."
+            "pattern": "^(ollama(:.+)?|antigravity(:.+|@(low|medium|high|xhigh|max))?|(codex|claude)(:[^@]+)?(@(low|medium|high|xhigh|max))?)$",
+            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex. Claude, Codex et « antigravity » sans modèle acceptent « @low », « @medium », « @high », « @xhigh » ou « @max »."
           },
           "uniqueItems": true,
           "default": [
@@ -210,14 +219,14 @@
           ],
           "scope": "machine",
           "order": 6,
-          "description": "Tâche moyenne : entrées « ia » ou « ia:modèle ». Parmi les IA dont le quota est lu, celle à qui il reste le plus passe d’abord ; les autres gardent leur place. Essayées ensuite de haut en bas, avec « @niveau » de réflexion possible pour Claude et Codex. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
+          "description": "Tâche moyenne : entrées « ia » ou « ia:modèle ». Parmi les IA dont le quota est lu, celle à qui il reste le plus passe d’abord ; les autres gardent leur place. Essayées ensuite de haut en bas, avec « @niveau » de réflexion possible pour Claude, Codex et « antigravity » sans modèle. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles »."
         },
         "aiguilleur.order.difficile": {
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^((ollama|antigravity)(:.+)?|(codex|claude)(:[^@]+)?(@(low|medium|high|xhigh|max))?)$",
-            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex. Claude et Codex acceptent « @low », « @medium », « @high », « @xhigh » ou « @max »."
+            "pattern": "^(ollama(:.+)?|antigravity(:.+|@(low|medium|high|xhigh|max))?|(codex|claude)(:[^@]+)?(@(low|medium|high|xhigh|max))?)$",
+            "patternErrorMessage": "Écris « ia » ou « ia:modèle ». IA : ollama, antigravity, claude, codex. Claude, Codex et « antigravity » sans modèle acceptent « @low », « @medium », « @high », « @xhigh » ou « @max »."
           },
           "uniqueItems": true,
           "default": [
@@ -228,7 +237,7 @@
           ],
           "scope": "machine",
           "order": 7,
-          "description": "Tâche difficile : entrées « ia » ou « ia:modèle », essayées de haut en bas, avec « @niveau » de réflexion possible pour Claude et Codex. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles ». Les modèles Claude d’Antigravity sont écartés."
+          "description": "Tâche difficile : entrées « ia » ou « ia:modèle », essayées de haut en bas, avec « @niveau » de réflexion possible pour Claude, Codex et « antigravity » sans modèle. Pour les composer sans rien taper : commande « Aiguilleur : Composer l’ordre des modèles »."
         },
         "aiguilleur.profiles": {
           "type": "object",
@@ -368,10 +377,12 @@
           "type": "string",
           "enum": [
             "modele",
+            "adresse",
             "regles"
           ],
           "enumDescriptions": [
             "Un modèle de décision d'Ollama Cloud juge la difficulté. Les règles prennent le relais s'il ne répond pas.",
+            "Un modèle d'un autre service, ou de cet ordinateur : commande « Aiguilleur : Choisir le modèle de décision ». Même relais par les règles.",
             "Mots-clés, longueur et présence de code. Rien n'est envoyé pour décider."
           ],
           "default": "modele",
@@ -391,8 +402,31 @@
           ],
           "default": "clef-2",
           "scope": "machine",
-          "description": "Modèle Ollama Cloud qui juge la difficulté en mode Auto. Sans effet si « Decision: Mode » est sur « regles ».",
+          "description": "Modèle Ollama Cloud qui juge la difficulté en mode Auto. Ne sert que si « Decision: Mode » est sur « modele ».",
           "order": 32
+        },
+        "aiguilleur.decision.url": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Adresse du service qui juge la difficulté, au format d’OpenAI, sans « /chat/completions ». Sert si « Decision: Mode » est sur « adresse ». https:// obligatoire, sauf pour cet ordinateur. À régler avec la commande « Aiguilleur : Choisir le modèle de décision », qui enregistre aussi la clé.",
+          "order": 33
+        },
+        "aiguilleur.decision.customModel": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Nom exact du modèle demandé à cette adresse.",
+          "order": 34
+        },
+        "aiguilleur.decision.timeoutSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 60,
+          "scope": "machine",
+          "description": "Délai maximal du modèle de décision, en secondes. Au-delà, les règles locales jugent.",
+          "order": 35
         },
         "aiguilleur.agent.level": {
           "type": "string",

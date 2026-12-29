@@ -10,7 +10,7 @@ class Quota {
   save() { return this.store.update('quota', this.d); }
   s(p) { return (this.d[p] = this.d[p] || {}); }
 
-  // Avec une famille (« opus »), seuls ses modèles sont bloqués.
+  // Avec une famille (« opus », ou « claude » chez Antigravity), seuls ses modèles sont bloqués.
   block(p, resetsAtMs, fam) {
     const inOneHour = Date.now() + 3600e3; // réessai si le service ne dit pas quand il revient
     const s = this.s(p), target = fam ? ((s.models = s.models || {})[fam] = s.models[fam] || {}) : s;
@@ -18,9 +18,10 @@ class Quota {
     this.save();
   }
   unblock(p, model) {
-    const s = this.s(p);
-    delete s.blockedUntil;
-    delete s.models?.[family(model)];
+    const s = this.s(p), fam = family(model, p);
+    // Les modèles Claude d'Antigravity ont un quota à part : leur succès ne dit rien des autres.
+    if (p !== 'antigravity' || !fam) delete s.blockedUntil;
+    delete s.models?.[fam];
     this.save();
   }
 
@@ -40,22 +41,24 @@ class Quota {
     this.save();
   }
 
-  fromAntigravity(doc, model) {
+  // Deux groupes, chacun avec ses périodes : les modèles Gemini, puis « Claude and GPT models ».
+  fromAntigravity(doc) {
     const groups = doc?.command?.data?.groups;
     if (!Array.isArray(groups) || !groups.length) return false;
-    const third = /claude|gpt/i;
-    const wanted = groups.find((g) => third.test(model || '') === third.test(g.name || JSON.stringify(g.buckets || ''))) || groups[0];
-    const w = {};
-    for (const b of wanted.buckets || []) {
-      if (b.disabled || typeof b.remaining_fraction !== 'number') continue;
-      const t = Date.parse(b.reset_time);
-      w[b.window || b.name || b.id] = { remaining: b.remaining_fraction, reset: Number.isNaN(t) ? undefined : t };
-    }
     const s = this.s('antigravity');
-    s.windows = w;
-    const empty = Object.values(w).filter((x) => x.remaining <= 0);
-    if (empty.length) this.block('antigravity', Math.max(...empty.map((x) => x.reset || 0)));
-    else if (Object.keys(w).length) delete s.blockedUntil;
+    for (const g of groups) {
+      const fam = /claude|gpt/i.test(g.name || JSON.stringify(g.buckets || '')) ? 'claude' : undefined;
+      const w = {};
+      for (const b of g.buckets || []) {
+        if (b.disabled || typeof b.remaining_fraction !== 'number') continue;
+        const t = Date.parse(b.reset_time);
+        w[b.window || b.name || b.id] = { remaining: b.remaining_fraction, reset: Number.isNaN(t) ? undefined : t };
+      }
+      s[fam ? 'claudeWindows' : 'windows'] = w;
+      const empty = Object.values(w).filter((x) => x.remaining <= 0);
+      if (empty.length) this.block('antigravity', Math.max(...empty.map((x) => x.reset || 0)), fam);
+      else if (Object.keys(w).length) { if (fam) delete s.models?.[fam]; else delete s.blockedUntil; }
+    }
     this.save();
     return true;
   }
@@ -122,6 +125,8 @@ class Quota {
         const fam = limitFamily(name);
         if (fam) ((o.models = o.models || {})[fam] = o.models[fam] || {}).remaining = w.remaining;
       }
+      const apart = Object.values(s.claudeWindows || {}).filter((w) => !w.reset || w.reset > now);
+      if (apart.length) o.models = { ...o.models, claude: { remaining: Math.min(...apart.map((w) => w.remaining)) } };
       for (const [fam, m] of Object.entries(s.models || {})) {
         if (m.blockedUntil <= now) delete s.models[fam];
         else Object.assign(((o.models = o.models || {})[fam] = o.models[fam] || {}), { blocked: true, until: m.blockedUntil });

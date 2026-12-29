@@ -20,11 +20,12 @@ const cfg = () => {
     : c.get('cost');
   return {
     claudePath: c.get('claude.path'), claudeModel: c.get('claude.model'),
-    agyPath: c.get('antigravity.path'), agyModel: c.get('antigravity.model'),
+    agyPath: c.get('antigravity.path'), defaults: { antigravity: c.get('antigravity.model') || undefined },
     codexPath: c.get('codex.path') || 'codex',
     small: c.get('ollama.smallModel'), large: c.get('ollama.largeModel'),
     budget: c.get('ollama.monthlyBudgetUsd'), resetDay: c.get('ollama.resetDay'), prices: c.get('ollama.prices') || {},
     decisionMode: c.get('decision.mode'), decisionModel: c.get('decision.model'),
+    decisionUrl: c.get('decision.url'), decisionCustomModel: c.get('decision.customModel'), decisionTimeoutMs: (c.get('decision.timeoutSeconds') || 5) * 1000,
     reserve: c.get('reservePercent') / 100, timeoutMs: c.get('timeoutSeconds') * 1000,
     level: PANEL.level[1].includes(c.get('agent.level')) ? c.get('agent.level') : 'equilibre',
     effort: EFFORTS.includes(c.get('reasoning')) && c.get('reasoning') !== 'auto' ? c.get('reasoning') : undefined,

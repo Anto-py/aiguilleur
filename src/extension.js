@@ -14,6 +14,7 @@ const { History, pickConversation, newId } = require('./history');
 const { Conversation } = require('./conversation');
 const { Slots } = require('./slots');
 const SDK = require('./sdk');
+const J = require('./decision');
 const { KEY, PANEL, cfg, folder } = require('./config');
 
 // Ce que le chat affiche : l'agent est-il actif, et sinon pourquoi.
@@ -105,6 +106,7 @@ class Chat {
 <div id="busy" hidden><span class="rail" aria-hidden="true"><svg viewBox="0 0 34 14" width="34" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2 10h30M10 10c6 0 6-6 12-6h10"/></svg><i></i><i></i></span><span id="busy-text" role="status"></span><span id="busy-time"></span></div>
 <form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser un fichier)" aria-label="Question"></textarea>
 <div class="bar"><select id="who" aria-label="Service" title="IA qui répond"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
+<select id="model" aria-label="Modèle" title="Modèle de cette IA. « Modèle auto » suit l’ordre des modèles." hidden></select>
 <button type="button" id="order" class="ghost icon" title="Composer l’ordre des modèles" aria-label="Composer l’ordre des modèles"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h7M2.5 12h4.5"/><path d="M12.5 7.5v5M10.7 10.7 12.5 12.5l1.8-1.8"/></svg></button>
 <select id="cost" aria-label="Coût" title="Profil de coût : charge l’ordre des modèles mémorisé pour Éco, Équilibré ou Max. Chaque profil se modifie dans « Composer l’ordre des modèles »."><option value="econome">Éco</option><option value="equilibre">Équilibré</option><option value="qualite">Max</option></select>
 <select id="effort" aria-label="Réflexion" title="Niveau de réflexion, à partir de la prochaine question. « Auto » suit l’ordre des modèles."><option value="auto">Réfl. auto</option><option value="low">Réfl. légère</option><option value="medium">Réfl. moyenne</option><option value="high">Réfl. forte</option><option value="xhigh">Réfl. très forte</option><option value="max">Réfl. maximale</option></select>
@@ -128,7 +130,7 @@ class Chat {
     else if (m.type === 'trust') await vscode.commands.executeCommand('workbench.trust.manage');
     else if (m.type === 'ask') await conv.ask(m);
     else if (m.type === 'retry') await conv.retry();
-    else if (m.type === 'continue') await conv.resume(m.forced);
+    else if (m.type === 'continue') await conv.resume(m.forced, m.model);
     else if (m.type === 'stop') conv.abort?.abort();
     else if (m.type === 'end-session') await conv.endSession();
     else if (m.type === 'unqueue') conv.unqueue(m.id);
@@ -139,6 +141,7 @@ class Chat {
     else if (m.type === 'detach') conv.detach(m.id);
     else if (m.type === 'set') await this.set(m.key, m.value);
     else if (m.type === 'preset') await this.applyPreset(m.id);
+    else if (m.type === 'models') this.post({ type: 'models', provider: m.provider, models: await this.listModels(m.provider).catch(() => []) });
     else if (m.type === 'compose') await vscode.commands.executeCommand('aiguilleur.composeOrder');
     else if (m.type === 'copy') await vscode.env.clipboard.writeText(String(m.text));
   }
@@ -154,7 +157,7 @@ class Chat {
   async readQuotas() {
     const c = cfg();
     if (c.enabled.antigravity) {
-      try { await this.prepare(); this.quota.fromAntigravity(await P.antigravityUsage(c.agyPath, this.cwd), c.agyModel); } catch { /* agy absent ou trop ancien */ }
+      try { await this.prepare(); this.quota.fromAntigravity(await P.antigravityUsage(c.agyPath, this.cwd)); } catch { /* agy absent ou trop ancien */ }
     }
     if (c.enabled.codex) {
       try { await this.prepare(); this.quota.fromCodex(await A.codexUsage({ cmd: c.codexPath, root: this.cwd, home: path.join(this.store, 'codex-quota') })); } catch { /* codex absent, trop ancien ou non connecté */ }
@@ -303,6 +306,7 @@ async function activate(ctx) {
     onSaved: () => chat.sendQuota(),
   });
   chat.onPresetApplied = () => compose.sync();
+  chat.listModels = (provider) => compose.modelsOf(provider);
   const reg = (id, fn) => ctx.subscriptions.push(vscode.commands.registerCommand(id, fn));
   ctx.subscriptions.push(vscode.window.registerWebviewViewProvider('aiguilleur.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
   ctx.subscriptions.push({ dispose: () => { for (const conv of chat.conversations.values()) { conv.queue = []; conv.abort?.abort(); } compose.panel?.dispose?.(); } });
@@ -328,6 +332,7 @@ async function activate(ctx) {
     if (k?.trim()) { await ctx.secrets.store(KEY, k.trim()); chat.quota.unblock('ollama'); vscode.window.showInformationMessage('Clé Ollama enregistrée.'); }
   });
   reg('aiguilleur.clearKey', async () => { await ctx.secrets.delete(KEY); vscode.window.showInformationMessage('Clé Ollama supprimée.'); });
+  reg('aiguilleur.configureDecision', () => J.configure({ vscode, secrets: ctx.secrets }));
   reg('aiguilleur.pickModels', async () => {
     try {
       const models = await P.listOllamaModels(await ctx.secrets.get(KEY));

@@ -1,5 +1,5 @@
 'use strict';
-const { classify, isReply, floor, plan, candidates, stronger, family, USABLE } = require('./router');
+const { classify, isReply, floor, plan, candidates, stronger, family, baseModel, USABLE } = require('./router');
 
 const NAMES = { claude: 'Claude Code', antigravity: 'Antigravity', ollama: 'Ollama Cloud', codex: 'Codex' };
 
@@ -15,8 +15,14 @@ function trim(messages, max = 60000) {
   return out;
 }
 
+// Une panne déjà rencontrée vaut-elle aussi pour cette entrée ? Chez Antigravity, une limite ne vise
+// que son groupe de modèles ; ailleurs, une limite sans famille vise toute l'IA.
+const stops = (o, step) => o.provider === step.provider
+  && (o.all || o.family === family(step.model, step.provider) || (!o.family && step.provider !== 'antigravity'));
+
 // ask(step, onText) appelle le service ; emit(event) informe l'interface.
-async function answer({ messages, text, attachedChars, previousTier, forced, minTier, resume, direct, status, reserve, order, enabled, ask, decide, onLimit, emit }) {
+// forced : l'IA choisie à la main ; model : son modèle, s'il l'est aussi.
+async function answer({ messages, text, attachedChars, previousTier, forced, model, minTier, resume, direct, status, reserve, order, enabled, defaults, ask, decide, onLimit, emit }) {
   let { tier, reasons } = classify(text, { attachedChars, previousTier });
   const reply = !!previousTier && isReply(text);
   // Reprise après interruption : même niveau, et une autre IA que celle qui s'est arrêtée.
@@ -29,13 +35,14 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
   if (minTier) { tier = stronger(minTier); reasons = ['relance demandée']; }
   // Des sous-agents demandés : il faut une IA capable de les diriger, et au moins un modèle moyen.
   if (direct && !forced && tier === 'simple') { tier = 'moyenne'; reasons = [...reasons, 'sous-agents demandés']; }
-  const prefs = { order, enabled };
+  const prefs = { order, enabled, defaults };
   let steps, notes = [];
   if (forced && (!USABLE.includes(forced) || enabled?.[forced] === false)) throw new Error(`${NAMES[forced] || forced} n'est pas activé.`);
   if (forced) {
     // Le choix manuel garde le modèle et la réflexion prévus pour ce niveau.
-    const planned = candidates(tier, prefs).find((c) => c.provider === forced);
-    steps = [{ model: undefined, ...planned, provider: forced, size: tier === 'simple' ? 'small' : 'large' }]; reasons = ['choix manuel'];
+    const own = candidates(tier, prefs).filter((c) => c.provider === forced);
+    const planned = model ? own.find((c) => baseModel(forced, c.model) === baseModel(forced, model)) || { model } : own[0];
+    steps = [{ model: defaults?.[forced], ...planned, provider: forced, size: tier === 'simple' ? 'small' : 'large' }]; reasons = ['choix manuel'];
   }
   else ({ steps, notes } = plan(tier, status, reserve, prefs));
   const without = forced ? undefined : resume?.exclude;
@@ -71,7 +78,7 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
 
   const failures = [], out = [];
   for (const step of steps) {
-    if (out.some((o) => o.provider === step.provider && (!o.family || o.family === family(step.model)))) continue;
+    if (out.some((o) => stops(o, step))) continue;
     const who = step.model ? `${NAMES[step.provider]} (${step.model})` : NAMES[step.provider];
     // Signalé seulement si une tâche difficile n'est pas traitée par l'IA que tu as placée en tête.
     const fallback = !forced && tier === 'difficile' && (step.provider !== preferred.provider || step.model !== preferred.model);
@@ -82,11 +89,12 @@ async function answer({ messages, text, attachedChars, previousTier, forced, min
         // Une session reprise a gardé les anciens messages.
         dropped: r.resumed ? 0 : messages.length - kept.length };
     } catch (e) {
+      if (e.kind === 'limit' && step.provider === 'antigravity') e.family = family(step.model, step.provider);
       // Arrêt demandé, ou agent interrompu après avoir agi : pas de relais automatique.
       if (e.kind === 'cancel' || e.acted) throw Object.assign(e, { provider: step.provider, tier, reasons });
       if (e.kind === 'limit') onLimit(step.provider, e.resetsAt, e.family);
       // Quota, connexion ou programme absent : inutile d'essayer ses autres modèles.
-      if (['limit', 'auth', 'missing'].includes(e.kind)) out.push({ provider: step.provider, family: e.family });
+      if (['limit', 'auth', 'missing'].includes(e.kind)) out.push({ provider: step.provider, family: e.family, all: e.kind !== 'limit' });
       const why = e.kind === 'limit' ? 'limite atteinte' : e.kind === 'auth' ? `connexion requise (${e.message})` : e.message;
       failures.push(`${who} : ${why}`);
     }

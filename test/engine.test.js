@@ -159,3 +159,28 @@ test('un « oui » jugé simple garde le niveau de la proposition', async () => 
   const thanks = await run({ messages, text: 'ok merci', previousTier: 'difficile', decide });
   assert.equal(thanks.result.tier, 'simple');
 });
+
+test('Antigravity : la limite de Gemini laisse essayer ses modèles Claude, et inversement', async () => {
+  for (const [first, second, family] of [['gemini-4-neon', 'claude-opus-5-5', undefined], ['claude-opus-5-5', 'gemini-4-neon', 'claude']]) {
+    const calls = [], limits = [];
+    await run({ order: { difficile: [`antigravity:${first}-high`, `antigravity:${first}`, `antigravity:${second}`] },
+      onLimit: (p, at, fam) => limits.push(fam),
+      ask: async (step) => {
+        calls.push(step.model);
+        if (calls.length === 1) throw Object.assign(new Error('limite'), { kind: 'limit' });
+        return { text: 'ok' };
+      } });
+    assert.deepEqual(calls, [`${first}-high`, second]);
+    assert.deepEqual(limits, [family]);
+  }
+});
+
+test('modèle choisi à la main : avec la réflexion prévue s’il est dans l’ordre, sinon seul', async () => {
+  const order = { difficile: ['claude:opus', 'claude:sonnet@low', 'antigravity:gemini-4-neon-high'] };
+  const step = async (forced, model) => { const { calls: [s] } = await run({ order, forced, model }); return [s.model, s.effort]; };
+  assert.deepEqual(await step('claude', 'sonnet'), ['sonnet', 'low']);
+  assert.deepEqual(await step('claude', 'haiku'), ['haiku', undefined]);
+  assert.deepEqual(await step('claude'), ['opus', undefined]);
+  assert.deepEqual(await step('antigravity', 'gemini-4-neon'), ['gemini-4-neon-high', undefined]);
+  assert.deepEqual(await step('codex', 'codex-1'), ['codex-1', undefined]);
+});

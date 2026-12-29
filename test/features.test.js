@@ -18,6 +18,9 @@ test('Antigravity : chaque modèle monte jusqu’à son propre niveau maximal', 
 test('Antigravity : réflexion auto, le modèle de la liste d’ordre est gardé', () => {
   assert.deepEqual(P.antigravityEffort('gemini-4-neon-low', undefined, KNOWN), { model: 'gemini-4-neon-low', args: [] });
   assert.deepEqual(P.antigravityEffort('', 'low').args, ['--effort', 'low']);
+  // Sans niveau dans le nom : le modèle garde le sien, ou prend celui qui est demandé.
+  assert.deepEqual(P.antigravityEffort('gemini-4-carbon', undefined, KNOWN), { model: 'gemini-4-carbon', args: [] });
+  assert.equal(P.antigravityEffort('gemini-4-carbon', 'max', KNOWN).model, 'gemini-4-carbon-high');
 });
 
 const status = Object.fromEntries(['claude', 'antigravity', 'ollama'].map((p) => [p, {}]));

@@ -14,7 +14,8 @@ const USABLE = ['ollama', 'antigravity', 'codex', 'claude'];
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // Claude et Codex acceptent un niveau de réflexion en fin d'entrée : « claude:opus@high », « codex@low ».
-const EFFORT_SUFFIX = /^((?:claude|codex)(?::[^@]*)?)@(low|medium|high|xhigh|max)$/;
+// Chez Antigravity, il fait partie du nom du modèle ; « antigravity@high » ne sert qu'au modèle par défaut.
+const EFFORT_SUFFIX = /^((?:claude|codex)(?::[^@]*)?|antigravity)@(low|medium|high|xhigh|max)$/;
 
 // La coupure se fait au premier « : », les noms de modèles Ollama en contiennent.
 function parseEntry(entry) {
@@ -23,10 +24,14 @@ function parseEntry(entry) {
   const [provider, ...rest] = base.split(':');
   return { provider, model: rest.join(':') || undefined, ...(effort ? { effort } : {}) };
 }
-// Familles qui ont leur propre limite chez Claude.
-const family = (model) => /opus|sonnet/i.exec(model || '')?.[0].toLowerCase();
-// Les modèles Claude servis par Antigravity sont écartés.
-const excluded = (provider, model) => provider === 'antigravity' && /^claude/i.test(model || '');
+const AGY_LEVEL = /^(.+)-(low|medium|high|xhigh|max)$/;
+// Le nom d'un modèle sans son niveau de réflexion.
+const baseModel = (provider, model) => (provider === 'antigravity' ? String(model || '').replace(AGY_LEVEL, '$1') : model || '');
+// Modèles qui ont leur propre limite. Chez Claude, Opus et Sonnet, en plus de la limite générale.
+// Chez Antigravity, « Claude and GPT models » : un quota à part, sans lien avec celui des modèles Gemini.
+const family = (model, provider) => (provider === 'antigravity'
+  ? (/^(claude|gpt)/i.test(model || '') ? 'claude' : undefined)
+  : /opus|sonnet/i.exec(model || '')?.[0].toLowerCase());
 const label = ({ provider, model }) => (model ? `${provider} (${model})` : provider);
 
 // La grille (décidée le 2026-12-28) classe la nature du travail et ce que coûterait une erreur.
@@ -97,12 +102,13 @@ function classify(text, opts = {}) {
 }
 
 // Ce que les réglages autorisent pour ce niveau, dans l'ordre voulu.
-function candidates(tier, { order, enabled = {} } = {}) {
+// defaults : { [service]: modèle } pour les entrées sans modèle.
+function candidates(tier, { order, enabled = {}, defaults = {} } = {}) {
   const list = Array.isArray(order?.[tier]) ? order[tier] : ORDER[tier];
   const seen = new Set();
-  return list.map(parseEntry).filter(({ provider, model }) => {
+  return list.map(parseEntry).map((c) => ({ ...c, model: c.model || defaults[c.provider] || undefined })).filter(({ provider, model }) => {
     const key = `${provider}:${model || ''}`;
-    if (seen.has(key) || !USABLE.includes(provider) || enabled[provider] === false || excluded(provider, model)) return false;
+    if (seen.has(key) || !USABLE.includes(provider) || enabled[provider] === false) return false;
     seen.add(key);
     return true;
   });
@@ -121,15 +127,14 @@ function plan(tier, status = {}, reserve = 0.1, prefs) {
   const size = tier === 'simple' ? 'small' : 'large';
   const all = candidates(tier, prefs).map((c) => ({ ...c, size: c.provider === 'ollama' ? size : undefined }));
   const st = (r) => status[r.provider] || {};
-  const own = (r) => st(r).models?.[family(r.model)] || {};
-  const blocked = (r) => !!(st(r).blocked || own(r).blocked);
-  const low = (r) => [st(r).remaining, own(r).remaining].some((x) => x !== undefined && x < reserve);
+  const own = (r) => st(r).models?.[family(r.model, r.provider)] || {};
+  // Les modèles Claude d'Antigravity ne dépendent que de leur quota à part.
+  const shared = (r) => (r.provider === 'antigravity' && family(r.model, r.provider) ? {} : st(r));
+  const blocked = (r) => !!(shared(r).blocked || own(r).blocked);
+  const known = (r) => [shared(r).remaining, own(r).remaining].filter((x) => x !== undefined);
+  const low = (r) => known(r).some((x) => x < reserve);
   const open = all.filter((r) => !blocked(r));
-  const left = (r) => {
-    if (st(r).estimated) return undefined;
-    const known = [st(r).remaining, own(r).remaining].filter((x) => x !== undefined);
-    return known.length ? Math.min(...known) : undefined;
-  };
+  const left = (r) => (st(r).estimated || !known(r).length ? undefined : Math.min(...known(r)));
   const able = open.filter((r) => !low(r));
   const steps = [...(tier === 'difficile' ? able : balance(able, left)), ...open.filter(low)];
   const notes = [];
@@ -143,4 +148,4 @@ function plan(tier, status = {}, reserve = 0.1, prefs) {
 
 function stronger(tier) { return TIERS[Math.min(TIERS.indexOf(tier) + 1, 2)]; }
 
-module.exports = { classify, isReply, floor, plan, candidates, stronger, parseEntry, family, excluded, ORDER, USABLE, TIERS, EFFORTS };
+module.exports = { classify, isReply, floor, plan, candidates, stronger, parseEntry, family, baseModel, AGY_LEVEL, ORDER, USABLE, TIERS, EFFORTS };

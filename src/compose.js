@@ -1,14 +1,12 @@
 'use strict';
 // Onglet dédié pour composer l'ordre des modèles par niveau, avec préréglages et cache.
 const crypto = require('crypto');
-const { ORDER, TIERS, USABLE, EFFORTS, parseEntry, excluded } = require('./router');
+const { ORDER, TIERS, USABLE, EFFORTS, parseEntry, baseModel, AGY_LEVEL } = require('./router');
 
 const NAMES = { ollama: 'Ollama Cloud', antigravity: 'Antigravity', codex: 'Codex', claude: 'Claude Code' };
 // Claude Code n'a pas de commande qui liste ses modèles : ce sont ses alias.
 const CLAUDE_MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
 const CACHE_TTL_MS = 5 * 60 * 1000;
-// Chez Antigravity, le niveau de réflexion fait partie du nom du modèle (« gemini-4-neon-high »).
-const AGY_LEVEL = /^(.+)-(low|medium|high|xhigh|max)$/;
 
 // Regroupe les variantes d'un modèle Antigravity en un seul modèle, avec les niveaux qu'il propose.
 function groupAntigravity(models) {
@@ -27,9 +25,7 @@ function groupAntigravity(models) {
 }
 
 // Un même modèle Antigravity ne compte qu'une fois, quel que soit son niveau de réflexion.
-const dedupeKey = (provider, model) => (provider === 'antigravity' && model
-  ? `${provider}:${model.replace(AGY_LEVEL, '$1')}`
-  : `${provider}:${model || ''}`);
+const dedupeKey = (provider, model) => `${provider}:${baseModel(provider, model)}`;
 
 const PRESETS = {
   econome: {
@@ -70,7 +66,7 @@ function sanitizeList(list) {
     const { provider, model, effort } = parseEntry(trimmed);
     const base = model ? `${provider}:${model}` : provider;
     const key = dedupeKey(provider, model);
-    if (!USABLE.includes(provider) || excluded(provider, model) || seen.has(key)) continue;
+    if (!USABLE.includes(provider) || seen.has(key)) continue;
     seen.add(key);
     out.push(effort ? `${base}@${effort}` : base);
   }
@@ -154,7 +150,7 @@ async function available({ P, c, cwd, key, codexModels }) {
     const known = new Map();
     for (const m of models) {
       const found = typeof m === 'string' ? { id: m } : m;
-      if (found?.id && !excluded(provider, found.id)) known.set(found.id, found);
+      if (found?.id) known.set(found.id, found);
     }
     return { provider, models: [...known.values()] };
   }));
@@ -170,13 +166,14 @@ async function available({ P, c, cwd, key, codexModels }) {
       if (provider !== 'codex') return {};
       return { efforts: found?.efforts ? EFFORTS.filter((e) => found.efforts.includes(e)) : EFFORTS };
     };
-    // Antigravity n'a pas d'identifiant de chat sans niveau : on ajoute le plus bas annoncé.
-    const entryOf = (m) => (provider === 'antigravity' && m.efforts?.length
-      ? `${provider}:${m.id}-${m.efforts[0]}`
-      : `${provider}:${m.id}`);
+    // Le modèle par défaut. « agy models » ne dit pas lequel c'est : sans réglage, tous les niveaux annoncés.
+    const preset = provider === 'antigravity' && c.defaults?.antigravity;
+    const usual = preset ? models.find((m) => m.id === baseModel(provider, preset))
+      : provider === 'antigravity' ? { efforts: EFFORTS.filter((e) => models.some((m) => m.efforts.includes(e))) }
+        : models.find((m) => m.current);
     const groupItems = [
-      { label: `${NAMES[provider]} · modèle par défaut`, model: '', provider, entry: provider, ...levels(models.find((m) => m.current)) },
-      ...models.map((m) => ({ label: `${NAMES[provider]} · ${m.id}`, model: m.id, provider, entry: entryOf(m), ...levels(m) })),
+      { label: `${NAMES[provider]} · modèle par défaut`, model: '', provider, entry: provider, ...levels(usual) },
+      ...models.map((m) => ({ label: `${NAMES[provider]} · ${m.id}`, model: m.id, provider, entry: `${provider}:${m.id}`, ...levels(m) })),
     ];
     items.push(...groupItems);
     groups.push({ provider, name: NAMES[provider], items: groupItems });
@@ -231,6 +228,7 @@ class ComposeEditor {
     this.now = now;
     this.panel = undefined;
     this.cache = undefined;
+    this.single = {}; // { [ia]: { key, at, names } }
     this.loading = undefined;
     this.saving = false;
   }
@@ -288,10 +286,27 @@ class ComposeEditor {
     this.post(this.statePayload());
   }
 
+  cacheKey(c) { return JSON.stringify([c.enabled, c.agyPath, c.codexPath, c.defaults]); }
+  fresh(cache, key) { return !!cache && cache.key === key && (this.now() - cache.at) < CACHE_TTL_MS; }
+
+  // Les modèles d'une seule IA, pour le menu du chat : les autres, parfois lentes, ne sont pas interrogées.
+  async modelsOf(provider) {
+    const c = this.getConfig(), key = this.cacheKey(c);
+    if (!USABLE.includes(provider) || !c.enabled[provider]) return [];
+    const names = (data) => (data.groups.find((g) => g.provider === provider)?.items || []).map((i) => i.model).filter(Boolean);
+    if (this.fresh(this.cache, key)) { const all = names(this.cache.data); if (all.length) return all; }
+    if (this.fresh(this.single[provider], key)) return this.single[provider].names;
+    const cwd = await this.getCwd();
+    const found = names(await available({ P: this.P, c: { ...c, enabled: { [provider]: true } }, cwd, key: await this.getKey(), codexModels: () => this.getCodexModels(c, cwd) }));
+    // Une liste vide est une panne : on redemandera.
+    if (found.length) this.single[provider] = { key, at: this.now(), names: found };
+    return found;
+  }
+
   async loadModels(force = false) {
     const c = this.getConfig();
-    const cacheKey = JSON.stringify([c.enabled, c.agyPath, c.codexPath]);
-    if (!force && this.cache && this.cache.key === cacheKey && (this.now() - this.cache.at) < CACHE_TTL_MS) {
+    const cacheKey = this.cacheKey(c);
+    if (!force && this.fresh(this.cache, cacheKey)) {
       this.post({ type: 'models', groups: this.cache.data.groups, missing: this.cache.data.missing });
       return this.cache.data;
     }

@@ -103,9 +103,13 @@ L'extension juge d'abord la difficulté de ta demande :
 | Moyenne | tenir des fichiers à jour ; clôture de session (`wrapup`), commit, push et publication de dépôt ; coder sans toucher aux données ; expliquer ou comparer |
 | Difficile | concevoir un projet ; toucher aux données ; panne inexpliquée ; sécurité, connexion, paiement, déploiement serveur |
 
-Ce jugement vient de **Clef**, un petit modèle hébergé chez Ollama, dont le seul rôle est de trier. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Le modèle se choisit dans le réglage `aiguilleur.decision.model` (`clef-2` par défaut, ou `clef`). Pour n'utiliser que les règles : réglage `aiguilleur.decision.mode` sur `regles`. Une réponse courte à une proposition ne descend jamais sous le niveau précédent.
+Ce jugement vient de **Clef**, un petit modèle hébergé chez Ollama, dont le seul rôle est de trier. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Le modèle se choisit dans le réglage `aiguilleur.decision.model` (`clef-2` par défaut, ou `clef`).
 
-Les règles locales ne voient que des mots : sans Clef, une demande qu'elles ne reconnaissent pas est classée moyenne, même si elle est difficile. « Relancer avec plus fort » monte d'un niveau.
+**Prendre un autre modèle pour trier** : dans la palette de commandes, lance « Aiguilleur : Choisir le modèle de décision ». Tu peux prendre un modèle de Mistral, OpenRouter, OpenAI, Google Gemini ou Groq, un modèle installé sur ton ordinateur (Ollama, LM Studio), ou écrire une autre adresse, si le service accepte le format d'OpenAI. L'assistant demande la clé, propose les modèles, puis essaie ton choix sur trois demandes avant de l'enregistrer. Chaque demande en mode Auto coûte alors un petit appel à ce service. Le même menu permet de revenir à Clef, ou de n'utiliser que les règles.
+
+Une réponse courte à une proposition ne descend jamais sous le niveau précédent.
+
+Les règles locales ne voient que des mots : sans modèle de décision, une demande qu'elles ne reconnaissent pas est classée moyenne, même si elle est difficile. « Relancer avec plus fort » monte d'un niveau.
 
 Ensuite, elle essaie les IA dans l'ordre prévu pour cette difficulté. « Effort » désigne le temps de réflexion demandé au modèle.
 
@@ -121,11 +125,13 @@ Un service qui a atteint sa limite est écarté jusqu'à sa remise à zéro (une
 
 ### Changer l'ordre
 
-Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`. Pour Claude Code et Codex, un niveau de réflexion peut suivre (`claude:opus@high`, `codex@low`) : il se choisit sur la carte du modèle. Chez Antigravity, le niveau fait partie du nom du modèle (`antigravity:gemini-4-neon-high`) : il se choisit aussi sur la carte, parmi les variantes que le service annonce, et le sélecteur ne montre qu'un seul `gemini-4-neon`.
+Chaque entrée des réglages `aiguilleur.order.*` s'écrit `ia` ou `ia:modèle`. Pour Claude Code et Codex, un niveau de réflexion peut suivre (`claude:opus@high`, `codex@low`) : il se choisit sur la carte du modèle. Chez Antigravity, le niveau fait partie du nom du modèle (`antigravity:gemini-4-neon-high`) : il se choisit aussi sur la carte, parmi les variantes que le service annonce, et le sélecteur ne montre qu'un seul `gemini-4-neon`. Sans niveau, le modèle garde le sien. Pour le modèle par défaut d'Antigravity, écris `antigravity@high`.
 
 La commande « Aiguilleur : Composer l'ordre des modèles » édite trois profils de coût mémorisés : **Éco**, **Équilibré** et **Max** (`aiguilleur.cost`, `aiguilleur.profiles`), chacun avec un bouton de réinitialisation. Le sélecteur **Coût** en bas du panneau bascule d'un profil à l'autre sans écraser tes personnalisations.
 
-Il y a un interrupteur par IA (`aiguilleur.*.enabled`) ; désactiver Ollama coupe aussi le modèle de décision. Les modèles Claude d'Antigravity sont écartés.
+Il y a un interrupteur par IA (`aiguilleur.*.enabled`) ; désactiver Ollama coupe aussi Clef, mais pas un modèle de décision pris ailleurs. Les modèles Claude d'Antigravity sont proposés aussi ; ils ont leur propre quota, suivi à part de celui des modèles Gemini.
+
+**Choisir le modèle à la main** : quand tu choisis une IA à la place d'« Auto » sous la zone de saisie, un menu « Modèle » apparaît à côté. « Modèle auto » garde celui de ton ordre.
 
 ## Ce que l'agent peut faire
 
@@ -205,7 +211,7 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 - Les sessions des IA restent aussi en clair sur ton disque : celles de Claude Code dans son dossier habituel (`~/.claude`), les autres dans le stockage de l'extension. Elles partent avec la conversation ; un message te prévient si l'une n'a pas pu être effacée. Celles d'avant la 0.13.0 restent.
 - La clé Ollama n'entre pas dans l'environnement de l'agent : un relais local l'ajoute aux requêtes.
 - La conversation, code joint compris, est envoyée au service choisi. Après une bascule, le suivant la reçoit aussi.
-- En mode Auto, le texte de chaque question passe aussi par Ollama pour la décision, même si un autre service répond. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question. Avec un message de moins de 200 caractères, les 800 derniers caractères de la réponse précédente partent aussi, pour que le juge voie ce à quoi tu réponds ; ils peuvent reprendre des données lues dans tes fichiers.
+- En mode Auto, le texte de chaque question passe aussi par le modèle de décision, donc par Ollama ou par le service que tu as choisi, même si une autre IA répond. Avec un modèle installé sur ton ordinateur, ce tri n'envoie rien. La clé de chaque service reste dans le stockage sécurisé de l'éditeur et ne part que vers son adresse. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question. Avec un message de moins de 200 caractères, les 800 derniers caractères de la réponse précédente partent aussi, pour que le juge voie ce à quoi tu réponds ; ils peuvent reprendre des données lues dans tes fichiers.
 - Sans dossier approuvé, aucune IA n'agit : Claude sans outils, Antigravity en mode plan dans un dossier vide, Codex avec tout refusé.
 
 ## Fabriquer le fichier soi-même

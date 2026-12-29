@@ -100,9 +100,13 @@ test('un nom Ollama garde ses « : »', () => {
   assert.equal(plan('simple', {}, 0.1, { order }).steps[0].model, 'deepseek-v4.1-flash:1214');
 });
 
-test('les modèles Claude d’Antigravity sont écartés', () => {
+test('les modèles Claude d’Antigravity ne dépendent que de leur quota à part', () => {
   const order = { difficile: ['antigravity:claude-opus-5-5-high', 'antigravity:gemini-4-neon-high'] };
-  assert.deepEqual(entries(plan('difficile', {}, 0.1, { order })), ['antigravity:gemini-4-neon-high']);
+  const kept = (antigravity) => entries(plan('difficile', { antigravity }, 0.1, { order }));
+  assert.deepEqual(kept({}), order.difficile);
+  assert.deepEqual(kept({ blocked: true, models: { claude: { remaining: 1 } } }), ['antigravity:claude-opus-5-5-high']);
+  assert.deepEqual(kept({ remaining: 1, models: { claude: { blocked: true } } }), ['antigravity:gemini-4-neon-high']);
+  assert.deepEqual(kept({ remaining: 1, models: { claude: { remaining: 0.02 } } }), [...order.difficile].reverse());
 });
 
 test('Opus bloqué : Sonnet reste essayé', () => {
