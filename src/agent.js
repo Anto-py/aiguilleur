@@ -6,7 +6,7 @@ const { pathToFileURL } = require('url');
 const os = require('os');
 const path = require('path');
 const { connect } = require('./acp');
-const { autoAllow, delegationCall, hasGit, SITES, PACKAGES } = require('./policy');
+const { autoAllow, sandboxAllows, delegationCall, hasGit, SITES, PACKAGES } = require('./policy');
 const { limitFamily } = require('./quota');
 const P = require('./providers');
 const { instruction } = require('./delegation');
@@ -47,7 +47,7 @@ function restrictions(root, configDir = process.env.CLAUDE_CONFIG_DIR || path.jo
 // Avec bac à sable (Ollama en libre, dont le filtre serait le modèle Ollama lui-même), « auto » reste coupé.
 // Dans ce bac à sable : ports locaux (tests, serveurs d'essai), paquets et GitHub sans demande. Un envoi forcé reste demandé.
 const ASK_FORCE = ['--force', '-f', '--mirror', '--delete', '-d', '--prune', '+', ':'].map((flag) => `Bash(git *push* ${flag}*)`);
-const sandboxOf = (cacheDir) => ({ enabled: true, autoAllowBashIfSandboxed: true,
+const sandboxOf = (cacheDir) => ({ enabled: true, autoAllowBashIfSandboxed: true, failIfUnavailable: true, // sans enclos, l'agent ne démarre pas
   network: { allowLocalBinding: true, allowedDomains: SITES },
   ...(cacheDir ? { filesystem: { allowWrite: [cacheDir] } } : {}) });
 
@@ -252,7 +252,7 @@ async function runAgent(spec, { messages, resume, root, level, delegation, hold,
       // Une demande peut arriver avant que l'appel ait été annoncé.
       calls.set(call.toolCallId, { ...call, status: calls.get(call.toolCallId)?.status });
       // Déléguer ne demande rien ; ce que fera le sous-agent reste soumis à accord.
-      if (delegating(call)) return true;
+      if (delegating(call) || spec.allows?.(call)) return true;
       if (autoAllow(call, { level, root })) { acted = true; granted.add(call.toolCallId); return true; }
       pending++; clearTimeout(timer);
       unanswered.add(call.toolCallId);
@@ -325,7 +325,10 @@ async function askClaudeAgent(options) {
   const node = command();
   const executable = adapter ? undefined : executableOf(cmd);
   const [bin, args] = adapter || [node.cmd, [ADAPTER]];
+  let enclosed = false; // vrai une fois le mode du bac à sable accepté
+  const files = [path.join(env.CLAUDE_CONFIG_DIR || '', 'settings.json'), ...['settings.json', 'settings.local.json'].map((f) => path.join(root, '.claude', f))];
   return runAgent({
+    allows: (call) => enclosed && sandboxAllows(call, { root, files, rules: restrictions(root) }),
     start: () => P.launch(bin, args, root, { ...node.env, ...env, ...(executable ? { CLAUDE_CODE_EXECUTABLE: executable } : {}) }),
     meta: { systemPrompt: { append: `${instructions(root)}${guidance(options.delegation)}` }, claudeCode: { options: claudeOptions } },
     async configure(session) {
@@ -336,7 +339,7 @@ async function askClaudeAgent(options) {
       let mode = 'default';
       if (level === 'libre') {
         const wanted = sandboxed ? 'acceptEdits' : 'auto';
-        try { await session.call('session/set_mode', { sessionId: session.sessionId, modeId: wanted }); mode = wanted; }
+        try { await session.call('session/set_mode', { sessionId: session.sessionId, modeId: wanted }); mode = wanted; enclosed = sandboxed; }
         catch {
           onNote(sandboxed ? 'Bac à sable indisponible : l’agent demandera avant d’agir.' : 'Mode libre indisponible avec ce modèle : l’agent demandera avant d’agir.');
         }

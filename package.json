@@ -2,7 +2,7 @@
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
   "description": "Agent qui répartit les demandes entre Claude Code, Antigravity, Codex et Ollama Cloud selon la difficulté et les quotas.",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "publisher": "local",
   "author": "Antonin Bareau (https://antoninbareau.eu)",
   "repository": {
@@ -427,6 +427,13 @@
           "scope": "machine",
           "description": "Délai maximal du modèle de décision, en secondes. Au-delà, les règles locales jugent.",
           "order": 35
+        },
+        "aiguilleur.agent.reviewModel": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "order": 11,
+          "markdownDescription": "En mode libre, modèle d’Ollama Cloud qui juge à ta place les actions d’Ollama et d’Antigravity, comme le mode auto de Claude Code. Sans danger, elles passent ; sinon, la question te revient avec la raison. Il reçoit tes derniers messages et les commandes de l’agent. Vide : aucun juge."
         },
         "aiguilleur.agent.level": {
           "type": "string",

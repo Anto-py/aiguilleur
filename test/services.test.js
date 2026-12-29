@@ -91,7 +91,7 @@ test('Ollama : en libre, bac à sable et « acceptEdits » sans filtre « auto �
   const options = (r) => r.received.find((x) => x.method === 'session/new').params._meta.claudeCode.options;
   const libre = await run('askOllamaAgent', 'commande', { ...base, level: 'libre' });
   assert.deepEqual(libre.modes, ['acceptEdits']);
-  assert.deepEqual(options(libre).sandbox, { enabled: true, autoAllowBashIfSandboxed: true,
+  assert.deepEqual(options(libre).sandbox, { enabled: true, autoAllowBashIfSandboxed: true, failIfUnavailable: true,
     network: { allowLocalBinding: true, allowedDomains: ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org', 'github.com'] },
     filesystem: { allowWrite: [base.cacheDir] } });
   assert.ok(options(libre).managedSettings.permissions.ask.includes('Bash(git *push* --force*)'));

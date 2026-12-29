@@ -243,6 +243,7 @@ function permission(m) {
   if (!live) start();
   const card = el('div', 'ask');
   card.append(el('strong', '', `${m.sub ? 'Sous-agent ' : ''}${NAMES[m.provider] || 'L’agent'} demande à ${ASK[m.kind] || 'utiliser un outil'}`));
+  if (m.reason) card.append(el('div', '', `Le juge hésite : ${m.reason}`));
   if (m.unsandboxed) card.append(el('div', 'outside', '⚠ Hors du bac à sable'));
   if (m.command) card.append(el('pre', '', m.command));
   else {

@@ -10,7 +10,8 @@ const A = require('./agent');
 const SDK = require('./sdk');
 const D = require('./delegation');
 const J = require('./decision');
-const { editedPaths, insideProject, grantKey, networkHost, outsideSandbox } = require('./policy');
+const R = require('./review');
+const { editedPaths, insideProject, grantKey, networkHost, outsideSandbox, reviewable } = require('./policy');
 const { answer, trim, NAMES } = require('./engine');
 const { isReply } = require('./router');
 const { titleOf } = require('./history');
@@ -142,11 +143,33 @@ class Conversation {
     const uris = await vscode.window.showOpenDialog({ canSelectMany: true, canSelectFiles: true, canSelectFolders: false, openLabel: 'Joindre' });
     this.addSources((uris || []).filter((u) => u.scheme === 'file').map((u) => ({ path: u.fsPath })));
   }
-  askUser(call, root, provider, sub) {
+  askUser(call, root, provider, sub, reason) {
     const key = grantKey(call);
     if (key && this.grants.has(key)) return Promise.resolve(true);
-    const id = ++this.host.askId, payload = { type: 'permission', id, provider, sub, ...describe(call, root) };
+    const id = ++this.host.askId, payload = { type: 'permission', id, provider, sub, reason, ...describe(call, root) };
     return new Promise((resolve) => { this.asks.set(id, { resolve, payload, key }); this.post(payload); this.host.attention(this); });
+  }
+  // En libre, Claude et Codex ont leur propre juge. Pour Ollama, qui n'en a pas, et Antigravity, dont le filtre hésite, celui-ci
+  // répond quand l'action est sans danger. Sinon, ou s'il se tait, la question te revient avec sa raison.
+  async consent(call, { root, provider, sub, c, signal }) {
+    const key = grantKey(call);
+    if (key && this.grants.has(key)) return true;
+    let reason;
+    if (c.level === 'libre' && c.reviewModel && c.enabled.ollama && ['ollama', 'antigravity'].includes(provider)) {
+      try {
+        const action = reviewable(call, { root, rules: A.restrictions(root) });
+        const secret = action && await this.host.ctx.secrets.get(KEY);
+        if (secret) {
+          const v = await R.review({ key: secret, model: c.reviewModel, action, signal,
+            asked: this.items.filter((i) => i.role === 'user').map((i) => i.text), previous: [...(this.live?.tools.values() || [])].map((t) => t.title || '') });
+          this.host.quota.addOllama(c.reviewModel, v.usage || { input: 0, output: 0 }, c.resetDay);
+          if (v.allow) return true;
+          reason = v.reason;
+        }
+      } catch { /* pas de verdict : on demande */ }
+      if (signal?.aborted) return false;
+    }
+    return this.askUser(call, root, provider, sub, reason);
   }
   reply(id, ok, always) { const ask = this.asks.get(id); if (ask) { this.asks.delete(id); if (ok === true && always === true && ask.key) this.grants.add(ask.key); ask.resolve(ok === true); this.host.attention(this); } }
   denyAll() { for (const id of [...this.asks.keys()]) this.reply(id, false); }
@@ -455,8 +478,8 @@ class Conversation {
       onContext: sub ? () => {} : (context) => this.post({ type: 'context', context }),
       onPermission: sub ? async (call) => {
         update({ state: 'waiting' });
-        try { return await this.askUser(call, root, step.provider, sub.id); } finally { update({ state: 'running' }); }
-      } : (call) => this.askUser(call, root, step.provider) };
+        try { return await this.consent(call, { root, provider: step.provider, sub: sub.id, c, signal }); } finally { update({ state: 'running' }); }
+      } : (call) => this.consent(call, { root, provider: step.provider, c, signal }) };
     try { r = await this.launch(step, c, { base, agent, root, home }); }
     catch (e) { if (e.spoiled && !sub) delete this.sessions[step.provider]; throw e; }
     if (root && !sub && r.session) r.kept = { id: r.session, root, delegated: !!delegation };

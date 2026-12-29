@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { autoAllow, insideProject, grantKey } = require('../src/policy');
+const { autoAllow, insideProject, grantKey, sandboxAllows } = require('../src/policy');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-projet-'));
 const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-ailleurs-'));
@@ -57,4 +57,35 @@ test('ni un fichier, ni un envoi forcé, ni un outil inconnu ne s’autorisent d
   assert.ok(grantKey(run('git push origin main')));
   assert.equal(grantKey(edit('a.txt')), undefined);
   assert.equal(grantKey({ kind: 'other', rawInput: { host: 'a.org' } }), undefined);
+});
+
+const tool = (toolName, rawInput) => ({ rawInput, _meta: { claudeCode: { toolName } } });
+const inBox = (call, more = {}) => sandboxAllows(call, { root, files: [], rules: { ask: ['mcp__a__b'], deny: [] }, ...more });
+const bash = (command, more = {}) => tool('Bash', { command, ...more });
+
+test('dans le bac à sable : commandes composées, lectures et recherches passent seules', () => {
+  for (const c of ['export PATH=/x:$PATH && npm run verify', 'for f in a b; do echo $f; done', 'rm -rf "$TMPDIR/essai" && X=1 make', 'rm -rf dist/*', 'echo "non poussé"']) assert.ok(inBox(bash(c)), c);
+  assert.ok(inBox(tool('Read', { file_path: path.join(elsewhere, 'a.md') })));
+  assert.ok(inBox(tool('WebSearch', { query: 'x' })));
+});
+
+test('dans le bac à sable, restent demandés : en sortir, pousser, tout effacer, lire un secret, ouvrir un site', () => {
+  assert.ok(!inBox(bash('npm test', { dangerouslyDisableSandbox: true })));
+  for (const c of ['F=--force; git push $F', 'rm -rf .', 'rm -rf ./', 'rm -rf ~/', 'rm -rf "$HOME"', 'X=1 && rm -rf $X', `rm -rf ${root}/`, 'rm -rf a/.git', 'rm -rf *', 'cd a && rm -r ..']) assert.ok(!inBox(bash(c)), c);
+  for (const f of ['~/.ssh/id_ed25519', '/a/.secrets/cle', '.env', '.env.local', '/a/.codex/auth.json', '/a/.claude/.credentials.json', '/a/x.pem']) assert.ok(!inBox(tool('Read', { file_path: f })), f);
+  fs.mkdirSync(path.join(elsewhere, '.ssh'), { recursive: true });
+  fs.symlinkSync(path.join(elsewhere, '.ssh'), path.join(root, 'innocent'));
+  assert.ok(!inBox(tool('Read', { file_path: 'innocent/id' })), 'par un lien');
+  assert.ok(!inBox(tool('WebFetch', { url: 'https://a.org' })));
+  assert.ok(!inBox(tool('Write', { file_path: '.claude/settings.json' })));
+  assert.ok(!inBox(tool('SandboxNetworkAccess', { host: 'a.org' })));
+});
+
+test('un réglage qui touche au bac à sable, une règle sur les commandes, un fichier illisible : la question revient', () => {
+  const file = path.join(elsewhere, 'settings.json');
+  fs.writeFileSync(file, '{"permissions":{}}');
+  assert.ok(inBox(bash('X=1 ls'), { files: [file, '/absent.json'] }));
+  for (const text of ['{"sandbox":{"excludedCommands":["*"]}}', '{ cassé']) { fs.writeFileSync(file, text); assert.ok(!inBox(bash('X=1 ls'), { files: [file] }), text); }
+  assert.ok(!inBox(bash('X=1 ls'), { rules: { ask: ['Bash(ls *)'], deny: [] } }));
+  assert.ok(!inBox(bash('X=1 ls'), { rules: { ask: [], deny: ['Read(./prive/**)'] } }));
 });

@@ -260,6 +260,29 @@ test('« pour cette conversation » : la même commande ne redemande plus, une a
   await second;
 });
 
+test('le juge du mode libre : sans danger, passe ; sinon ou en panne, demande ; jamais pour Claude, ni un envoi forcé, ni un outil MCP', async () => {
+  const R = require('../src/review'), real = R.review, judged = [], seen = [];
+  const verdicts = { 'npm test': { allow: true }, 'rm notes.md': { allow: false, reason: 'efface un fichier' } };
+  R.review = async (o) => { judged.push(o); if (!verdicts[o.action.command]) throw new Error('panne'); return verdicts[o.action.command]; };
+  const calls = [...['npm test', 'rm notes.md', 'autre', 'git push --force', 'cat ~/.ssh/id'].map((command) => ({ kind: 'execute', rawInput: { command } })), { kind: 'other', title: 'mcp__x__efface', rawInput: {} }];
+  const work = async (o) => { for (const call of calls) seen.push(await o.onPermission(call)); return { text: 'fini', model: 'm', agent: true }; };
+  try {
+    for (const [provider, expected, count] of [['ollama', [true, false, false, false, false, false], 3], ['claude', [false, false, false, false, false, false], 0]]) {
+      judged.length = seen.length = 0;
+      const c = await agentChat(work, { 'order.difficile': [provider], 'agent.level': 'libre', 'agent.reviewModel': 'juge:1' });
+      A.askOllamaAgent = work;
+      const running = c.ask(), done = new Set();
+      let over = false;
+      running.then(() => { over = true; });
+      while (!over) {
+        for (const m of c.posted.filter((x) => x.type === 'permission' && !done.has(x.id))) { done.add(m.id); if (m.command === 'rm notes.md' && provider === 'ollama') assert.equal(m.reason, 'efface un fichier'); await provider_reply(m.id); }
+        await soon();
+      }
+      assert.deepEqual([seen, judged.length], [expected, count], provider);
+    }
+  } finally { R.review = real; delete settings['agent.reviewModel']; delete settings['agent.level']; }
+});
+
 test('Arrêter refuse la demande en attente', async () => {
   let answer;
   const c = await agentChat(async (o) => {

@@ -28,6 +28,7 @@ const cfg = () => {
     decisionUrl: c.get('decision.url'), decisionCustomModel: c.get('decision.customModel'), decisionTimeoutMs: (c.get('decision.timeoutSeconds') || 5) * 1000,
     reserve: c.get('reservePercent') / 100, timeoutMs: c.get('timeoutSeconds') * 1000,
     level: PANEL.level[1].includes(c.get('agent.level')) ? c.get('agent.level') : 'equilibre',
+    reviewModel: String(c.get('agent.reviewModel') || '').trim(),
     effort: EFFORTS.includes(c.get('reasoning')) && c.get('reasoning') !== 'auto' ? c.get('reasoning') : undefined,
     delegation: c.get('delegation.enabled') !== false,
     enabled,
