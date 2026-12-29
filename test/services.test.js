@@ -87,16 +87,34 @@ test('Ollama : ni la clé ni les réglages personnels n’arrivent à l’agent'
 });
 
 test('Ollama : en libre, bac à sable et « acceptEdits » sans filtre « auto » ; hors libre, « default » sans bac à sable', async () => {
-  const base = { key: 'cle-secrete', model: 'petit:1', configDir: tmp(), onNote: () => {} };
+  const base = { key: 'cle-secrete', model: 'petit:1', configDir: tmp(), cacheDir: path.join(tmp(), 'cache'), onNote: () => {} };
   const options = (r) => r.received.find((x) => x.method === 'session/new').params._meta.claudeCode.options;
   const libre = await run('askOllamaAgent', 'commande', { ...base, level: 'libre' });
   assert.deepEqual(libre.modes, ['acceptEdits']);
-  assert.deepEqual(options(libre).sandbox, { enabled: true, autoAllowBashIfSandboxed: true });
+  assert.deepEqual(options(libre).sandbox, { enabled: true, autoAllowBashIfSandboxed: true,
+    network: { allowLocalBinding: true, allowedDomains: ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org', 'github.com'] },
+    filesystem: { allowWrite: [base.cacheDir] } });
+  assert.ok(options(libre).managedSettings.permissions.ask.includes('Bash(git *push* --force*)'));
   assert.equal(options(libre).managedSettings.permissions.disableAutoMode, 'disable');
   const equilibre = await run('askOllamaAgent', 'commande', { ...base, level: 'equilibre' });
   assert.deepEqual(equilibre.modes, ['default']);
   assert.equal(options(equilibre).sandbox, undefined);
+  assert.ok(!options(equilibre).managedSettings.permissions.ask.some((r) => r.includes('push')));
   assert.equal(options(equilibre).managedSettings.permissions.disableAutoMode, 'disable');
+});
+
+test('Antigravity : en libre seulement, git passe sans demande, mais ni enchaîné ni forcé', async () => {
+  const rules = async (level) => {
+    const home = tmp();
+    await run('askAntigravityAgent', 'commande', { home, level, cacheDir: path.join(home, 'cache') });
+    return JSON.parse(fs.readFileSync(path.join(home, 'antigravity-cli', 'settings.json'))).permissions;
+  };
+  assert.equal(await rules('equilibre'), undefined);
+  const { allow, ask } = await rules('libre');
+  const matches = (list, command) => list.some((r) => { const m = /^command\(regex:(.*)\)$/.exec(r); return m && new RegExp(`^(?:${m[1]})$`).test(command); });
+  for (const c of ['git pull --rebase', 'git -C 5.productions/x push', 'git commit -m "essai"']) assert.ok(matches(allow, c) && !matches(ask, c), c);
+  for (const c of ['git pull && rm x', 'git commit -m "$(x)"', 'git add a; x', 'git push | x', 'git status-x', 'rm x']) assert.ok(!matches(allow, c), c);
+  for (const c of ['git push --force', 'git push -f', 'git -C a push origin +main', 'git push origin :main']) assert.ok(matches(ask, c), c);
 });
 
 test('relais Ollama : ajoute la clé, refuse tout autre jeton et tout autre chemin', async () => {

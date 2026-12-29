@@ -11,7 +11,7 @@ function connect(child, { onUpdate, onPermission, onActivity = () => {} }) {
     let outcome = { outcome: 'cancelled' };
     try {
       const allowed = (await onPermission(message.params.toolCall)) === true;
-      // Jamais « toujours autoriser » : chaque action redemande.
+      // Jamais « toujours autoriser » à l'agent : ce qui vaut pour la conversation est retenu ici, dans conversation.js.
       const option = message.params.options.find((o) => o.kind === (allowed ? 'allow_once' : 'reject_once'));
       if (option) outcome = { outcome: 'selected', optionId: option.optionId };
     } catch { /* refusé */ }

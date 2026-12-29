@@ -58,6 +58,23 @@ function autoAllow(call, { level, root }) {
   return paths.length > 0 && paths.every((p) => insideProject(root, p));
 }
 
+// Ce que le mode libre laisse passer dans les bacs à sable : les dépôts de paquets Python et npm, et GitHub pour git.
+const PACKAGES = ['pypi.org', 'files.pythonhosted.org', 'registry.npmjs.org'];
+const SITES = [...PACKAGES, 'github.com'];
+// Un envoi qui peut effacer l'historique distant : toujours demandé.
+const FORCE_PUSH = /\bgit\b.*\bpush\b.*\s(?:-[a-zA-Z]*[fd]\b|--force|--mirror|--delete|--prune|\+|:)/s;
+
+// Ce que « Autoriser pour cette conversation » retient : ce site, ou cette commande exacte, au même endroit et avec
+// le même enclos. Rien pour le reste (fichiers, envoi forcé), qui se demande à chaque fois.
+const outsideSandbox = (raw) => raw?.dangerouslyDisableSandbox === true || raw?.BypassSandbox === true;
+const networkHost = (call) => (call?._meta?.claudeCode?.toolName === 'SandboxNetworkAccess' && typeof call.rawInput?.host === 'string' ? call.rawInput.host : undefined);
+function grantKey(call) {
+  const raw = call?.rawInput || {}, host = networkHost(call);
+  if (host) return JSON.stringify(['site', host]);
+  if (call?.kind !== 'execute' || !raw.command || FORCE_PUSH.test([].concat(raw.command).join(' '))) return undefined;
+  return JSON.stringify(['commande', raw.command, raw.cwd || raw.Cwd || '', outsideSandbox(raw)]);
+}
+
 function hasGit(root) {
   for (let dir = path.resolve(root); ; dir = path.dirname(dir)) {
     if (present(path.join(dir, '.git'))) return true;
@@ -65,4 +82,4 @@ function hasGit(root) {
   }
 }
 
-module.exports = { autoAllow, delegationCall, insideProject, editedPaths, hasGit, PROTECTED };
+module.exports = { PACKAGES, SITES, FORCE_PUSH, outsideSandbox, networkHost, grantKey, autoAllow, delegationCall, insideProject, editedPaths, hasGit, PROTECTED };

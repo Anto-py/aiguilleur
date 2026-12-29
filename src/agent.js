@@ -6,7 +6,7 @@ const { pathToFileURL } = require('url');
 const os = require('os');
 const path = require('path');
 const { connect } = require('./acp');
-const { autoAllow, delegationCall, hasGit } = require('./policy');
+const { autoAllow, delegationCall, hasGit, SITES, PACKAGES } = require('./policy');
 const { limitFamily } = require('./quota');
 const P = require('./providers');
 const { instruction } = require('./delegation');
@@ -45,15 +45,30 @@ function restrictions(root, configDir = process.env.CLAUDE_CONFIG_DIR || path.jo
 // Fichiers, skills, hooks et MCP comme dans Claude Code. Seules les autorisations restent au plugin.
 // En mode libre, le filtre « auto » de Claude Code est permis ; « bypass » ne l'est jamais.
 // Avec bac à sable (Ollama en libre, dont le filtre serait le modèle Ollama lui-même), « auto » reste coupé.
-function sessionOptions(root, level, sandboxed = false) {
+// Dans ce bac à sable : ports locaux (tests, serveurs d'essai), paquets et GitHub sans demande. Un envoi forcé reste demandé.
+const ASK_FORCE = ['--force', '-f', '--mirror', '--delete', '-d', '--prune', '+', ':'].map((flag) => `Bash(git *push* ${flag}*)`);
+const sandboxOf = (cacheDir) => ({ enabled: true, autoAllowBashIfSandboxed: true,
+  network: { allowLocalBinding: true, allowedDomains: SITES },
+  ...(cacheDir ? { filesystem: { allowWrite: [cacheDir] } } : {}) });
+
+// Le cache habituel de uv et de npm est hors du projet, donc fermé à l'agent : il en reçoit un à lui, pour ne pas
+// toucher à celui dont se servent tes autres projets.
+function cacheEnv(cacheDir) {
+  if (!cacheDir) return {};
+  fs.mkdirSync(cacheDir, { recursive: true });
+  return { UV_CACHE_DIR: path.join(cacheDir, 'uv'), PIP_CACHE_DIR: path.join(cacheDir, 'pip'), npm_config_cache: path.join(cacheDir, 'npm') };
+}
+
+function sessionOptions(root, level, sandboxed = false, cacheDir) {
+  const rules = restrictions(root);
   return {
     settingSources: ['user', 'project', 'local'],
     strictMcpConfig: false,
     allowDangerouslySkipPermissions: false,
-    ...(sandboxed ? { sandbox: { enabled: true, autoAllowBashIfSandboxed: true } } : {}),
+    ...(sandboxed ? { sandbox: sandboxOf(cacheDir) } : {}),
     managedSettings: {
       allowManagedPermissionRulesOnly: true,
-      permissions: { ...restrictions(root), disableBypassPermissionsMode: 'disable', ...(level === 'libre' && !sandboxed ? {} : { disableAutoMode: 'disable' }) },
+      permissions: { ...rules, ...(sandboxed ? { ask: [...rules.ask, ...ASK_FORCE] } : {}), disableBypassPermissionsMode: 'disable', ...(level === 'libre' && !sandboxed ? {} : { disableAutoMode: 'disable' }) },
     },
   };
 }
@@ -306,7 +321,7 @@ function executableOf(cmd) {
 async function askClaudeAgent(options) {
   const { model, cmd, root, level, effort, media = [], extraDirs = [], onNote = () => {}, adapter, env = {}, sandboxed = false } = options;
   const effective = guard(level, root, onNote);
-  const claudeOptions = { ...sessionOptions(root, level, sandboxed), ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}) };
+  const claudeOptions = { ...sessionOptions(root, level, sandboxed, options.cacheDir), ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}) };
   const node = command();
   const executable = adapter ? undefined : executableOf(cmd);
   const [bin, args] = adapter || [node.cmd, [ADAPTER]];
@@ -347,21 +362,29 @@ function preamble(root) {
   catch { return RULES; }
 }
 
+// Les règles d'Antigravity en libre. Son bac à sable bloque le réseau et l'écriture dans .git : git en sort donc toujours.
+// Aucun caractère d'enchaînement dans la règle : « git pull && autre chose » n'en profite pas.
+const AGY_RULES = (cacheDir) => ({
+  allow: ['command(regex:git( -C [^ ;&|]+)? (pull|fetch|add|commit|push)( [^;&|`$<>\\n]*)?)', ...PACKAGES.map((site) => `read_url(${site})`), ...(cacheDir ? [`write_file(${cacheDir})`] : [])],
+  ask: ['command(regex:git .*push.* (-[a-zA-Z]*[fd]|--force|--mirror|--delete|--prune|[+:]).*)'],
+});
+
 // Antigravity : un dossier de réglages propre à l'extension, qui fait demander avant d'agir.
 // Les réglages personnels et ceux du projet ne s'y ajoutent pas (essayé).
 async function askAntigravityAgent(options) {
-  const { model, cmd, root, level, effort, home, onNote = () => {}, adapter } = options;
+  const { model, cmd, root, level, effort, home, cacheDir, onNote = () => {}, adapter } = options;
   const effective = guard(level, root, onNote);
+  const free = level === 'libre', env = free ? cacheEnv(cacheDir) : {};
   const settings = path.join(home, 'antigravity-cli');
   fs.mkdirSync(settings, { recursive: true });
-  fs.writeFileSync(path.join(settings, 'settings.json'), JSON.stringify({ toolPermission: 'request-review' }));
+  fs.writeFileSync(path.join(settings, 'settings.json'), JSON.stringify({ toolPermission: 'request-review', ...(free ? { permissions: AGY_RULES(cacheDir) } : {}) }));
   // En agent, le niveau de réflexion du nom « …-low » devient un réglage séparé.
   const found = /^(.+)-(low|medium|high|xhigh|max)$/.exec(model || '');
   return runAgent({
-    start: () => (adapter ? P.launch(adapter[0], adapter[1], root) : P.launch(cmd, ['acp', '--gemini-dir', home], root)),
+    start: () => (adapter ? P.launch(adapter[0], adapter[1], root, env) : P.launch(cmd, ['acp', '--gemini-dir', home], root, env)),
     async configure(session) {
       const used = await choose(session, { model: found ? found[1] : model, effort: effort || found?.[2], onNote });
-      const mode = level === 'libre' ? 'auto' : 'default';
+      const mode = free ? 'auto' : 'default';
       await session.call('session/set_mode', { sessionId: session.sessionId, modeId: mode });
       return { model: used, modes: [mode, 'default'] };
     },
@@ -513,17 +536,17 @@ async function eraseSessions({ provider, ids, cmd, root, home, authSource, launc
 }
 
 // Ollama Cloud passe par le programme de Claude Code, avec des réglages à part (ni skills ni MCP personnels).
-async function askOllamaAgent({ model, key, configDir, target, onNote = () => {}, onQuota, onContext, level, ...options }) {
+async function askOllamaAgent({ model, key, configDir, cacheDir, target, onNote = () => {}, onQuota, onContext, level, ...options }) {
   if (!key) throw new P.ProviderError('auth', 'Clé Ollama absente. Clique sur l’icône de clé en haut du chat.');
   // En libre, pas de filtre « auto » (qui tournerait sur le modèle Ollama) : le bac à sable de Claude
-  // Code, limité au projet, garde l'agent. Les commandes réseau restent soumises à autorisation.
-  if (level === 'libre') onNote('Mode libre avec Ollama : l’agent agit dans un bac à sable limité au projet ; le réseau reste demandé.');
+  // Code, limité au projet, garde l'agent. Les sites hors de SITES restent soumis à autorisation.
+  if (level === 'libre') onNote('Mode libre avec Ollama : l’agent agit dans un bac à sable limité au projet ; les sites inconnus restent demandés.');
   const proxy = await startProxy({ key, target });
   try {
     fs.mkdirSync(configDir, { recursive: true });
-    const env = { ANTHROPIC_BASE_URL: proxy.url, ANTHROPIC_AUTH_TOKEN: proxy.token, ANTHROPIC_API_KEY: '', CLAUDE_CONFIG_DIR: configDir,
+    const env = { ANTHROPIC_BASE_URL: proxy.url, ANTHROPIC_AUTH_TOKEN: proxy.token, ANTHROPIC_API_KEY: '', CLAUDE_CONFIG_DIR: configDir, ...(level === 'libre' ? cacheEnv(cacheDir) : {}),
       ...Object.fromEntries(['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL'].map((k) => [k, model])) };
-    const r = await askClaudeAgent({ ...options, onNote, env, model: undefined, level, sandboxed: level === 'libre' });
+    const r = await askClaudeAgent({ ...options, onNote, env, cacheDir, model: undefined, level, sandboxed: level === 'libre' });
     return { ...r, model };
   } finally { proxy.close(); }
 }

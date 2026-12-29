@@ -238,11 +238,12 @@ function tool(t) {
   line.textContent = `${ICONS[t.kind] || '•'} ${t.title || ''}${t.status === 'failed' ? ' (refusé ou échoué)' : ''}`;
   if (follow) box.scrollTop = box.scrollHeight;
 }
-const ASK = { execute: 'lancer une commande', edit: 'modifier un fichier', delete: 'supprimer', move: 'déplacer', fetch: 'aller sur le web', read: 'lire' };
+const ASK = { execute: 'lancer une commande', edit: 'modifier un fichier', delete: 'supprimer', move: 'déplacer', fetch: 'aller sur le web', network: 'se connecter à un site', read: 'lire' };
 function permission(m) {
   if (!live) start();
   const card = el('div', 'ask');
   card.append(el('strong', '', `${m.sub ? 'Sous-agent ' : ''}${NAMES[m.provider] || 'L’agent'} demande à ${ASK[m.kind] || 'utiliser un outil'}`));
+  if (m.unsandboxed) card.append(el('div', 'outside', '⚠ Hors du bac à sable'));
   if (m.command) card.append(el('pre', '', m.command));
   else {
     if (m.title) card.append(el('div', '', m.title));
@@ -251,9 +252,12 @@ function permission(m) {
     if (m.other) card.append(el('pre', '', m.other));
   }
   const bar = el('div', 'bar');
-  for (const [text, ok, cls] of [['Refuser', false, 'ghost'], ['Autoriser', true, '']]) {
+  const choices = [['Refuser', false, 'ghost'], ['Autoriser', true, '']];
+  // Ce site, ou cette commande exacte : rien de plus large.
+  if (m.repeat) choices.splice(1, 0, ['Autoriser pour cette conversation', true, 'ghost', true]);
+  for (const [text, ok, cls, always] of choices) {
     const b = el('button', cls, text); b.type = 'button';
-    b.onclick = () => { tell({ type: 'permission-answer', id: m.id, ok }); bar.replaceChildren(el('span', '', ok ? 'Autorisé' : 'Refusé')); waiting.delete(m.id); activity(); };
+    b.onclick = () => { tell({ type: 'permission-answer', id: m.id, ok, always }); bar.replaceChildren(el('span', '', always ? 'Autorisé pour cette conversation' : ok ? 'Autorisé' : 'Refusé')); waiting.delete(m.id); activity(); };
     bar.append(b);
   }
   card.append(bar); live.actions.append(card); waiting.add(m.id); activity(); bottom();

@@ -236,6 +236,30 @@ test('avec un dossier approuvé, Claude agit en agent ; la demande passe par le 
   assert.ok(!c.calls.includes('claude'), 'le chat simple ne doit pas être appelé');
 });
 
+test('« pour cette conversation » : la même commande ne redemande plus, une autre si, une autre conversation aussi', async () => {
+  const seen = [], demand = (o, command) => o.onPermission({ kind: 'execute', rawInput: { command } });
+  const c = await agentChat(async (o) => {
+    seen.push(await demand(o, 'npm run package'), await demand(o, 'npm run package'), await demand(o, 'rm x'));
+    return { text: 'fini', model: 'opus', agent: true };
+  });
+  const requests = () => c.posted.filter((m) => m.type === 'permission');
+  const reply = async (n, answer) => { while (requests().length < n) await soon(); await provider.onMessage({ type: 'permission-answer', id: requests()[n - 1].id, ...answer }); };
+  const first = c.ask();
+  await reply(1, { ok: true, always: true });
+  await reply(2, { ok: false, always: true });
+  await first;
+  assert.deepEqual(seen, [true, true, false]);
+  assert.deepEqual(requests().map((m) => [m.command, m.repeat]), [['npm run package', true], ['rm x', true]]);
+  assert.equal(provider.current.grants.size, 1, 'un refus ne se retient pas');
+  later();
+  const second = c.ask();
+  await reply(3, { ok: false });
+  assert.equal(requests()[2].command, 'npm run package');
+  await reply(4, { ok: false });
+  await reply(5, { ok: false });
+  await second;
+});
+
 test('Arrêter refuse la demande en attente', async () => {
   let answer;
   const c = await agentChat(async (o) => {

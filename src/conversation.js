@@ -10,7 +10,7 @@ const A = require('./agent');
 const SDK = require('./sdk');
 const D = require('./delegation');
 const J = require('./decision');
-const { editedPaths, insideProject } = require('./policy');
+const { editedPaths, insideProject, grantKey, networkHost, outsideSandbox } = require('./policy');
 const { answer, trim, NAMES } = require('./engine');
 const { isReply } = require('./router');
 const { titleOf } = require('./history');
@@ -39,8 +39,10 @@ function describe(call, root) {
   const files = editedPaths(call).map((p) => ({ path: path.resolve(root, p), outside: !insideProject(root, p) }));
   const preview = (call.content || []).filter((c) => c.type === 'diff').map((c) => c.newText || '').join('\n…\n');
   const command = call.kind === 'execute' ? raw.command : undefined;
-  const other = !command && !files.length ? JSON.stringify(raw, null, 2) : undefined;
-  return { kind: call.kind, title: call.title, command, files, other,
+  const host = networkHost(call);
+  const other = !command && !files.length && !host ? JSON.stringify(raw, null, 2) : undefined;
+  return { kind: host ? 'network' : call.kind, title: call.title, command, files, other,
+    repeat: grantKey(call) !== undefined, unsandboxed: !!command && outsideSandbox(raw),
     preview: preview.length > 4000 ? `${preview.slice(0, 4000)}\n… ${preview.length - 4000} caractères de plus, non affichés` : preview };
 }
 
@@ -61,6 +63,7 @@ class Conversation {
     this.opened = saved.opened || []; // toutes celles à effacer avec la conversation : { provider, id, root, home }
     this.tool = saved.tool || D.newName();
     this.asks = new Map();
+    this.grants = new Set(); // sites et commandes autorisés pour cette conversation, oubliés à la fermeture de l'éditeur
     this.pending = []; // pièces jointes à la prochaine question
     this.queue = []; // questions envoyées pendant une réponse
     this.queueId = 0;
@@ -140,10 +143,12 @@ class Conversation {
     this.addSources((uris || []).filter((u) => u.scheme === 'file').map((u) => ({ path: u.fsPath })));
   }
   askUser(call, root, provider, sub) {
+    const key = grantKey(call);
+    if (key && this.grants.has(key)) return Promise.resolve(true);
     const id = ++this.host.askId, payload = { type: 'permission', id, provider, sub, ...describe(call, root) };
-    return new Promise((resolve) => { this.asks.set(id, { resolve, payload }); this.post(payload); this.host.attention(this); });
+    return new Promise((resolve) => { this.asks.set(id, { resolve, payload, key }); this.post(payload); this.host.attention(this); });
   }
-  reply(id, ok) { const ask = this.asks.get(id); if (ask) { this.asks.delete(id); ask.resolve(ok === true); this.host.attention(this); } }
+  reply(id, ok, always) { const ask = this.asks.get(id); if (ask) { this.asks.delete(id); if (ok === true && always === true && ask.key) this.grants.add(ask.key); ask.resolve(ok === true); this.host.attention(this); } }
   denyAll() { for (const id of [...this.asks.keys()]) this.reply(id, false); }
   attach() {
     const ed = vscode.window.activeTextEditor || vscode.window.visibleTextEditors[0];
@@ -477,7 +482,7 @@ class Conversation {
       const agy = { ...base, cmd: c.agyPath, model: step.model };
       // En chat, Antigravity ne dit pas la taille de sa fenêtre : demandée à part, pendant la réponse.
       const size = root ? undefined : A.antigravityContextSize({ cmd: c.agyPath, cwd: this.host.cwd, home: home('antigravity'), model: agy.model });
-      r = root ? await A.askAntigravityAgent({ ...agy, ...agent, home: home('antigravity') }) : await P.askAntigravity(agy);
+      r = root ? await A.askAntigravityAgent({ ...agy, ...agent, home: home('antigravity'), cacheDir: path.join(this.host.store, 'cache-paquets') }) : await P.askAntigravity(agy);
       if (r.context && !r.context.size) r.context.size = await size;
     } else if (step.provider === 'codex') {
       const codex = { ...base, cmd: c.codexPath, model: step.model, home: home('codex') };
@@ -485,7 +490,7 @@ class Conversation {
         : { ...codex, root: this.host.cwd, level: 'chat', system: P.SYSTEM, onPermission: async () => false });
     } else {
       const ollama = { ...base, model: step.model || (step.size === 'small' ? c.small : c.large), key: await this.host.ctx.secrets.get(KEY) };
-      r = root ? await A.askOllamaAgent({ ...ollama, ...agent, cmd: c.claudePath, configDir: home('ollama') }) : await P.askOllama(ollama);
+      r = root ? await A.askOllamaAgent({ ...ollama, ...agent, cmd: c.claudePath, configDir: home('ollama'), cacheDir: path.join(this.host.store, 'cache-paquets') }) : await P.askOllama(ollama);
       if (r.usage) this.host.quota.addOllama(r.model, r.usage, c.resetDay);
       // La taille annoncée par le programme de Claude ne vaut pas pour ces modèles.
       if (r.context) r.context.size = await P.ollamaContextSize(r.model);

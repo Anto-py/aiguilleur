@@ -126,7 +126,7 @@ class Chat {
     // Un message peut arriver juste après un changement de conversation : il dit d'où il vient.
     const conv = this.conversations.get(m.conv) || this.current;
     if (m.type === 'ready') { this.current.show(); this.look(); this.badge(); this.sendQuota(); this.refresh(); }
-    else if (m.type === 'permission-answer') conv.reply(m.id, m.ok);
+    else if (m.type === 'permission-answer') conv.reply(m.id, m.ok, m.always);
     else if (m.type === 'trust') await vscode.commands.executeCommand('workbench.trust.manage');
     else if (m.type === 'ask') await conv.ask(m);
     else if (m.type === 'retry') await conv.retry();

@@ -152,7 +152,10 @@ Termes employés ci-dessous : **ACP**, le protocole par lequel l'extension pilot
 | Prudent | lire, commandes de lecture | en plus, chaque modification |
 
 - **Libre (filtré)** : l'agent agit seul, avec le filtre propre à chaque IA (tableau ci-dessus). Claude peut alors agir hors du projet et par les services MCP ; son filtre peut se tromper. Tes interdictions et tes règles « à confirmer » de Claude restent actives.
-- Avec Ollama Cloud en libre, l'agent agit dans le bac à sable de Claude Code : il modifie le projet sans demander, l'écriture hors du projet est bloquée par macOS (Claude Code te demande alors l'accord pour sortir du bac à sable), et toute commande réseau (installation, envoi) demande ton accord. La lecture hors du projet reste possible.
+- Avec Ollama Cloud en libre, l'agent agit dans le bac à sable de Claude Code : il modifie le projet sans demander, l'écriture hors du projet est bloquée par macOS (Claude Code te demande alors l'accord pour sortir du bac à sable), et tout site inconnu demande ton accord. La lecture hors du projet reste possible.
+- **Sans demande en libre, avec Ollama et Antigravity** : les paquets Python et npm, et `git pull`, `commit` et `push`. Un envoi forcé (`git push --force`), qui peut effacer l'historique en ligne, est toujours demandé. Avec Ollama, les ports locaux (tests, serveurs d'essai) sont ouverts aussi, et tout `github.com` : une commande malveillante pourrait y envoyer des données. N'utilise pas ce niveau dans un projet dont tu ne connais pas l'origine.
+- **Autoriser pour cette conversation** : la même commande exacte, ou le même site, ne sera plus demandé dans cette conversation, jusqu'à la fermeture de l'éditeur. Ce bouton n'existe ni pour les fichiers, ni pour un envoi forcé.
+- Avec Antigravity en libre, son propre filtre décide du reste. Il peut laisser une commande qu'il juge anodine écrire hors du projet.
 - Codex, hors mode libre, demande aussi avant de lire un fichier, et un refus arrête son tour.
 - Antigravity et Codex ignorent tes autorisations personnelles et celles du projet.
 - Sans git, « Équilibré » se comporte comme « Prudent ».
