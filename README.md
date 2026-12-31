@@ -48,6 +48,23 @@ Tu peux changer d'IA en cours de conversation sans tout réexpliquer. Une IA qui
 
 **Si tu utilises Ollama** : en haut du chat, clique sur l'icône de clé et colle ta clé. Puis, dans la palette de commandes, lance « Aiguilleur : Choisir les modèles Ollama ». Le modèle qui juge la difficulté demande un forfait payant ou des crédits ; sans lui, des règles simples trient les demandes.
 
+## Choisir et brancher tes IA
+
+Au premier lancement, une notification propose de configurer les IA. Tu peux la relancer à tout moment : palette de commandes (⇧⌘P), « Aiguilleur : Configurer les IA ». Un bouton « Première fois ? Configurer les IA » apparaît aussi dans la zone de saisie vide du chat.
+
+L'assistant te demande lesquelles des quatre IA tu veux utiliser. Celles que tu décoches sont désactivées dans les réglages (`aiguilleur.*.enabled`) et ne seront jamais appelées. Ensuite, pour chaque IA cochée mais pas prête, il te guide : la page d'installation pour Claude Code, Antigravity ou Codex, et pour Ollama Cloud un lien vers la création de clé (ou son enregistrement directement). Il se termine par un bilan.
+
+## Vérifier que tout est branché
+
+Si tu as juste besoin d'un état des lieux, sans rien changer : palette de commandes, « Aiguilleur : Vérifier la connexion des IA ». Le bilan regarde, sur ta machine seulement :
+
+- que les programmes `claude`, `agy` et `codex` sont trouvés, et pour Codex que `~/.codex/auth.json` existe (signe que tu t'es connecté) ;
+- que la clé Ollama est enregistrée ;
+- où en est le composant Claude (installé, ou proposé au premier usage) ;
+- si le dossier ouvert est approuvé, sinon l'agent n'agit pas.
+
+Il s'écrit dans le canal de sortie « Aiguilleur ». Il ne contacte aucun service : la connexion réelle ne se prouve qu'à la première réponse. Si une IA manque, le message nomme la commande à lancer (`claude auth login`, `agy login`, `codex login`, ou l'icône de clé pour Ollama).
+
 ## Ton premier essai
 
 Ce parcours utilise Claude Code. Il se fait dans un dossier vide, pour ne rien risquer.

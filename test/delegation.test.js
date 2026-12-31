@@ -17,7 +17,7 @@ const vscode = {
     onDidChangeConfiguration: () => ({}),
     workspaceFolders: [{ uri: { scheme: 'file', fsPath: __dirname } }],
   },
-  window: { registerWebviewViewProvider: (_, p) => { provider = p; return {}; }, showWarningMessage: () => {} },
+  window: { registerWebviewViewProvider: (_, p) => { provider = p; return {}; }, showWarningMessage: () => {}, showInformationMessage: async () => undefined },
   commands: { registerCommand: () => ({}), executeCommand: async () => {} },
   ConfigurationTarget: { Global: 1 },
   Uri: { file: (f) => f, joinPath: (...p) => p.join('/') },
@@ -56,7 +56,7 @@ async function chat({ agents, changes = {}, question = 'question', forced }) {
   Object.assign(P, { antigravityUsage: async () => {} });
   const none = async () => { throw new Error('non prévu'); };
   Object.assign(A, { askClaudeAgent: none, askCodexAgent: none, askAntigravityAgent: none, askOllamaAgent: none, codexUsage: async () => {}, ...agents });
-  const state = () => { const d = {}; return { get: (k) => d[k], update: async (k, v) => { d[k] = v; } }; };
+  const state = () => { const d = { 'aiguilleur.accueil': true }; return { get: (k) => d[k], update: async (k, v) => { d[k] = v; } }; };
   await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: fs.mkdtempSync(path.join(os.tmpdir(), 'aiguilleur-')) }, extensionUri: '/ext', secrets: { get: async () => 'clé' } });
   const posted = [];
   provider.view = { webview: { postMessage: (m) => posted.push(structuredClone(m)) } };

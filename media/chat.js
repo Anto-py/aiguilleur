@@ -390,7 +390,12 @@ function agentLine(a) {
 }
 function intro() {
   const p = log.querySelector('.empty');
-  if (p) p.textContent = 'Chaque question part vers le service adapté à sa difficulté et à tes quotas.';
+  if (!p) return;
+  p.append('Chaque question part vers le service adapté à sa difficulté et à tes quotas. ');
+  const b = el('button', 'ghost empty-check', 'Première fois ? Configurer les IA');
+  b.type = 'button';
+  b.onclick = () => tell({ type: 'setup' });
+  p.append(b);
 }
 // La ligne d'activité, au-dessus de la saisie : visible tant que la réponse n'est pas finie.
 let timer, since, worker, doing;

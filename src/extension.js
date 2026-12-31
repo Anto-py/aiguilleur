@@ -14,6 +14,7 @@ const { History, pickConversation, newId } = require('./history');
 const { Conversation } = require('./conversation');
 const { Slots } = require('./slots');
 const SDK = require('./sdk');
+const Setup = require('./setup');
 const { Dictation } = require('./dictation');
 const J = require('./decision');
 const { KEY, PANEL, cfg, folder } = require('./config');
@@ -151,6 +152,7 @@ class Chat {
     else if (m.type === 'preset') await this.applyPreset(m.id);
     else if (m.type === 'models') this.post({ type: 'models', provider: m.provider, models: await this.listModels(m.provider).catch(() => []) });
     else if (m.type === 'compose') await vscode.commands.executeCommand('aiguilleur.composeOrder');
+    else if (m.type === 'setup') await vscode.commands.executeCommand('aiguilleur.configure');
     else if (m.type === 'copy') await vscode.env.clipboard.writeText(String(m.text));
   }
 
@@ -336,6 +338,60 @@ async function activate(ctx) {
     chat.current.addSources(uris.filter((u) => u?.scheme === 'file').map((u) => ({ path: u.fsPath })));
   });
   reg('aiguilleur.refresh', () => chat.refresh());
+  // Canal de sortie « Aiguilleur », créé au premier bilan seulement.
+  let channel;
+  const out = () => (channel ||= vscode.window.createOutputChannel('Aiguilleur'));
+  ctx.subscriptions.push({ dispose: () => channel?.dispose() });
+  // Bilan de connexion : sondes locales uniquement, aucun appel aux services.
+  const checkSetup = async () => {
+    const c = cfg();
+    const folderPath = folder();
+    const trusted = vscode.workspace.isTrusted !== false;
+    const key = await ctx.secrets.get(KEY);
+    const bilan = Setup.collect({ cfg: c, key, sdkReady: SDK.ready(chat.components), folderPath, trusted });
+    out().clear();
+    out().appendLine(Setup.render(bilan, new Date().toLocaleString('fr-FR')));
+    const voir = 'Voir le détail';
+    const cle = 'Enregistrer une clé Ollama';
+    const choices = c.enabled.ollama && !key ? [voir, cle] : [voir];
+    const summary = bilan.total ? `Aiguilleur : ${bilan.ready} IA sur ${bilan.total} prêtes.` : 'Aiguilleur : aucune IA activée.';
+    const picked = await vscode.window.showInformationMessage(summary, ...choices);
+    if (picked === voir) out().show();
+    else if (picked === cle) await vscode.commands.executeCommand('aiguilleur.setKey');
+  };
+  reg('aiguilleur.checkSetup', checkSetup);
+  // Assistant de départ : choisir ses IA, puis guider l'installation des manquantes.
+  const configureAgents = async () => {
+    const c = cfg();
+    const key = await ctx.secrets.get(KEY);
+    const list = Setup.probes(c, { key, sdkReady: SDK.ready(chat.components) });
+    const picked = await vscode.window.showQuickPick(
+      list.map((p) => ({ label: p.name, description: p.enabled ? 'activée' : 'désactivée',
+        detail: p.ok ? 'déjà en place' : p.missingText, picked: p.enabled, id: p.id })),
+      { canPickMany: true, title: 'Quelles IA veux-tu utiliser ?',
+        placeHolder: 'Décoche celles que tu ne veux pas ; les autres seront installées ou connectées ensuite.' });
+    if (!picked) return;
+    const keep = new Set(picked.map((p) => p.id));
+    const conf = vscode.workspace.getConfiguration('aiguilleur');
+    for (const p of list) {
+      const want = keep.has(p.id);
+      if (p.enabled !== want) await conf.update(`${p.id}.enabled`, want, vscode.ConfigurationTarget.Global);
+    }
+    for (const p of list) {
+      if (!keep.has(p.id) || p.ok !== false) continue;
+      if (p.id === 'ollama') {
+        const open = 'Ouvrir ollama.com', save = 'Enregistrer une clé';
+        const choice = await vscode.window.showInformationMessage('Ollama Cloud : crée une clé sur ollama.com/settings/keys.', open, save);
+        if (choice === open) vscode.env.openExternal(vscode.Uri.parse(Setup.GUIDES.ollama.url));
+        else if (choice === save) await vscode.commands.executeCommand('aiguilleur.setKey');
+        continue;
+      }
+      const choice = await vscode.window.showInformationMessage(`${p.name} n’est pas prêt. ${p.missingText}`, 'Ouvrir le guide');
+      if (choice === 'Ouvrir le guide') vscode.env.openExternal(vscode.Uri.parse(Setup.GUIDES[p.id].url));
+    }
+    await checkSetup();
+  };
+  reg('aiguilleur.configure', configureAgents);
   reg('aiguilleur.setKey', async () => {
     const k = await vscode.window.showInputBox({ title: 'Clé Ollama', prompt: 'À créer sur ollama.com/settings/keys. Elle reste dans le stockage sécurisé de l’éditeur.', password: true, ignoreFocusOut: true });
     if (k?.trim()) { await ctx.secrets.store(KEY, k.trim()); chat.quota.unblock('ollama'); vscode.window.showInformationMessage('Clé Ollama enregistrée.'); }
@@ -353,5 +409,12 @@ async function activate(ctx) {
       }
     } catch (e) { vscode.window.showErrorMessage(`Liste des modèles indisponible : ${e.message}`); }
   });
+  // Premier lancement : une seule invitation, jamais deux fois.
+  if (!ctx.globalState.get('aiguilleur.accueil')) {
+    ctx.globalState.update('aiguilleur.accueil', true);
+    const choisir = 'Configurer les IA';
+    vscode.window.showInformationMessage('Aiguilleur est installé. Choisis les IA que tu veux utiliser ; l’assistant t’aide à les connecter.', choisir, 'Plus tard')
+      .then((choice) => { if (choice === choisir) return vscode.commands.executeCommand('aiguilleur.configure'); });
+  }
 }
 module.exports = { activate, deactivate() {} };

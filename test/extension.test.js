@@ -72,7 +72,7 @@ async function chat(changes, fail = []) {
     listAntigravityModels: async () => ['gemini-4-neon-high', 'claude-opus-5-5-high'],
     listOllamaModels: async () => ['petit:1'],
   });
-  const state = () => { const d = {}; return { get: (k) => d[k], update: async (k, v) => { d[k] = v; } }; };
+  const state = () => { const d = { 'aiguilleur.accueil': true }; return { get: (k) => d[k], update: async (k, v) => { d[k] = v; } }; };
   // Aucun agent réel : chacun est remplacé, sauf celui que le test fournit.
   Object.assign(A, { eraseSessions: async () => [], antigravityContextSize: async () => 1048576, askCodexAgent: fake('codex'), askAntigravityAgent: fake('antigravity'), askOllamaAgent: fake('ollama'), listCodexModels: async () => [{ id: 'codex-1' }] });
   await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: fs.mkdtempSync(path.join(os.tmpdir(), 'aiguilleur-')) }, extensionUri: '/ext', secrets: { get: async () => 'clé' } });

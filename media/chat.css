@@ -82,3 +82,4 @@ body.drag{outline:2px dashed var(--vscode-focusBorder);outline-offset:-4px}
 #busy.waiting .rail i:first-of-type{background:var(--vscode-charts-orange)}#busy.waiting{color:var(--vscode-editorWarning-foreground)}
 #busy.waiting .rail i:last-of-type,body.vscode-reduce-motion .rail i:last-of-type{animation:none;opacity:0}
 @media (prefers-reduced-motion:reduce){.rail i:first-of-type{animation:none;opacity:1;offset-distance:28%}.rail i:last-of-type{animation:none;opacity:0}}
+.empty .empty-check{font-size:11px;padding:1px 8px;margin-left:2px}
