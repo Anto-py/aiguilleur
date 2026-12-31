@@ -83,6 +83,7 @@ Tu peux ensuite remettre « Auto » : l'extension choisira l'IA à ta place.
 | Réflexion | Niveau demandé au modèle, qui l'emporte sur l'ordre des modèles. « Auto » suit le niveau écrit dans l'ordre, sinon le réglage de chaque service. Sinon, le niveau le plus proche que le modèle propose. |
 | Permissions | Équilibré, prudent ou libre (voir « Agent »). |
 | Trombone, `</>`, flèche | Joindre un fichier ; joindre la sélection ou le fichier ouvert ; envoyer (carré pendant une réponse : arrêter ; Entrée met alors le message en attente). |
+| Micro | Dicter au lieu d'écrire (voir « Dictée vocale »). |
 | Compteur de contexte | Place prise au dernier échange dans la mémoire de travail du modèle. « repris » : l'IA a rouvert sa session et se souvient de ce qu'elle a lu. Il signale aussi les anciens messages non renvoyés (au-delà de 60 000 caractères, dans une session neuve). La place totale est celle du modèle qui vient de répondre, lue auprès de chaque IA. Détail en jetons au survol. |
 
 Pendant une réponse, une ligne au-dessus de la saisie montre l'activité (réfléchit, écrit, agit, sous-agents au travail, accord attendu) et le temps écoulé. L'animation s'arrête quand un accord est attendu, et reste fixe si les animations sont réduites. Chaque action de l'agent est dite en une phrase ; clique dessus pour voir la commande exacte. Quand une commande tourne depuis plus d'une minute, une seconde ligne la nomme et dit depuis combien de temps ; ■ arrête la réponse. Sans aucun signe de l'IA pendant 5 minutes, Aiguilleur abandonne (réglage `aiguilleur.timeoutSeconds`), sauf si une commande est en cours : c'est alors à toi de l'arrêter.
@@ -204,6 +205,16 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 - Un texte jusqu'à 50 000 caractères va à tous les services.
 - Image, PDF, fichier non textuel ou texte plus long : Claude Code seulement, pour toute la suite de la conversation. Un fichier non textuel demande l'agent, qui peut devoir lancer une commande pour le lire.
 
+## Dictée vocale
+
+Un clic sur le micro pour parler, un autre pour finir, Échap pour annuler. Le texte arrive dans la zone de saisie, là où est le curseur : relis-le, puis envoie-le toi-même. La dictée est la même pour toutes les IA.
+
+- **Au premier clic**, une fenêtre propose de télécharger ce qui manque : deux composants libres (le micro et la transcription) et un modèle Whisper, léger (190 Mo) ou précis (574 Mo). Un modèle déjà rangé dans `~/.cache/whisper.cpp` est réutilisé.
+- **Le système demande l'accès au micro** pour l'éditeur : accepte. En cas de refus, l'autorisation se change dans ses réglages de confidentialité.
+- **Réglages :** `aiguilleur.dictation.model` (léger ou précis) et `aiguilleur.dictation.language` (`fr` par défaut, `auto` pour deviner la langue).
+- Une dictée dure cinq minutes au plus. Si le panneau est caché pendant l'écoute, elle s'arrête et le texte t'attend.
+- **Essayée sur un Mac à puce Apple seulement.** Windows et Linux ont leurs composants, mais n'ont pas été testés. Sur un Mac Intel, ou dans un éditeur connecté à une autre machine (SSH, conteneur), le bouton n'apparaît pas.
+
 ## Quotas
 
 - **Antigravity :** lus avec `agy usage --json` (version 1.5.22 ou plus récente).
@@ -216,6 +227,7 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 - Les jetons (les clés d'accès à tes comptes) de Claude Code, d'Antigravity et de Codex ne sont jamais lus : l'extension lance les programmes officiels. Codex reçoit un lien vers ton fichier de connexion.
 - Les conversations et les copies des pièces jointes restent **en clair** sur ton disque, dans le stockage de l'extension, jusqu'à ce que tu les supprimes.
 - Les sessions des IA restent aussi en clair sur ton disque : celles de Claude Code dans son dossier habituel (`~/.claude`), les autres dans le stockage de l'extension. Elles partent avec la conversation ; un message te prévient si l'une n'a pas pu être effacée. Celles d'avant la 0.13.0 restent.
+- Ta voix reste sur ton ordinateur : elle est transcrite sur place et le son n'est jamais enregistré sur le disque. Le texte dicté, une fois envoyé, suit le même chemin qu'un texte écrit.
 - La clé Ollama n'entre pas dans l'environnement de l'agent : un relais local l'ajoute aux requêtes.
 - La conversation, code joint compris, est envoyée au service choisi. Après une bascule, le suivant la reçoit aussi.
 - En mode Auto, le texte de chaque question passe aussi par le modèle de décision, donc par Ollama ou par le service que tu as choisi, même si une autre IA répond. Avec un modèle installé sur ton ordinateur, ce tri n'envoie rien. La clé de chaque service reste dans le stockage sécurisé de l'éditeur et ne part que vers son adresse. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question. Avec un message de moins de 200 caractères, les 800 derniers caractères de la réponse précédente partent aussi, pour que le juge voie ce à quoi tu réponds ; ils peuvent reprendre des données lues dans tes fichiers.
@@ -236,7 +248,7 @@ npm run package
 
 ## Licence
 
-[MIT](LICENSE.txt) pour le code de ce dépôt. Les paquets qu'il utilise gardent leur propre licence ; le SDK d'Anthropic, sous « tous droits réservés », n'est pas redistribué : l'extension le télécharge avec ton accord.
+[MIT](LICENSE.txt) pour le code de ce dépôt. Les paquets qu'il utilise gardent leur propre licence ; le SDK d'Anthropic, sous « tous droits réservés », n'est pas redistribué : l'extension le télécharge avec ton accord. Il en va de même pour la dictée : [decibri](https://www.npmjs.com/package/decibri) (Apache 2.0), [whisper.node](https://github.com/mybigday/whisper.node) (MIT) et les modèles de [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT).
 
 ---
 

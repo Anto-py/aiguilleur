@@ -447,6 +447,32 @@ input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposin
 $('attach').onclick = () => tell({ type: 'attach' });
 $('pick').onclick = () => tell({ type: 'pick' });
 $('order').onclick = () => tell({ type: 'compose' });
+
+// Dictée : le texte arrive là où est le curseur, et ne part jamais seul.
+const VOICE = { installing: 'Installation de la dictée…', preparing: 'Ouverture du micro…', listening: 'J’écoute. Clique sur le micro pour finir, Échap pour annuler.', writing: 'Transcription…' };
+let voice = 'off', voiceTimer;
+function dictation(m) {
+  voice = m.state;
+  const button = $('mic'), [text, time] = $('dictation').children, on = voice === 'listening';
+  button.hidden = !m.available;
+  button.disabled = voice === 'installing';
+  button.classList.toggle('on', on);
+  button.title = on ? 'Finir la dictée' : voice === 'off' ? 'Dicter' : 'Annuler la dictée';
+  button.setAttribute('aria-label', button.title);
+  text.textContent = m.note || VOICE[voice] || '';
+  $('dictation').hidden = !text.textContent;
+  clearInterval(voiceTimer);
+  const tick = () => { time.textContent = on ? clock(m.since) : ''; };
+  tick();
+  if (on) voiceTimer = setInterval(tick, 1000);
+}
+function dictated(text) {
+  const from = input.selectionStart, to = input.selectionEnd, before = input.value.slice(0, from), after = input.value.slice(to);
+  input.setRangeText(`${/\S$/.test(before) ? ' ' : ''}${text}${/^\S/.test(after) ? ' ' : ''}`, from, to, 'end');
+  grow(); input.focus();
+}
+$('mic').onclick = () => tell({ type: 'dictate' });
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && voice === 'listening') { e.preventDefault(); tell({ type: 'dictate-cancel' }); } });
 for (const key of ['effort', 'level']) $(key).onchange = () => tell({ type: 'set', key, value: $(key).value });
 $('cost').onchange = () => tell({ type: 'preset', id: $('cost').value });
 
@@ -516,6 +542,8 @@ addEventListener('message', ({ data: m }) => {
   else if (m.type === 'error') { live?.box.remove(); live = null; subs.clear(); log.append(el('div', 'error', m.text)); if (m.restore && (m.restore.force || !input.value)) restore(m.restore.text); bottom(); }
   else if (m.type === 'user') { add(m.item); retryButton(); bottom(); }
   else if (m.type === 'models') { lists[m.provider] = m.models; if (m.provider === $('who').value) models(); }
+  else if (m.type === 'dictation') dictation(m);
+  else if (m.type === 'dictation-text') dictated(m.text);
   else if (m.type === 'queue') queued(m.items);
   else if (m.type === 'restore') restore(m.text);
   else if (m.type === 'pending') chips(m.files);

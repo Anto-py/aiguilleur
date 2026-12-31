@@ -14,6 +14,7 @@ const { History, pickConversation, newId } = require('./history');
 const { Conversation } = require('./conversation');
 const { Slots } = require('./slots');
 const SDK = require('./sdk');
+const { Dictation } = require('./dictation');
 const J = require('./decision');
 const { KEY, PANEL, cfg, folder } = require('./config');
 
@@ -34,6 +35,7 @@ class Chat {
     this.cwd = path.join(this.store, 'vide');
     this.components = path.join(this.store, 'composants');
     this.askId = 0;
+    this.dictation = new Dictation({ vscode, store: path.join(this.store, 'dictee'), post: (m) => this.post(m), settings: () => cfg().dictation });
     const data = (ctx.storageUri || ctx.globalStorageUri).fsPath;
     this.pieces = path.join(data, 'pieces');
     this.history = new History(path.join(data, 'conversations'));
@@ -106,6 +108,7 @@ class Chat {
 <div id="queue" aria-label="Messages en attente" hidden></div>
 <div id="busy" hidden><span class="rail" aria-hidden="true"><svg viewBox="0 0 34 14" width="34" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2 10h30M10 10c6 0 6-6 12-6h10"/></svg><i></i><i></i></span><span id="busy-text" role="status"></span><span id="busy-time"></span></div>
 <div id="long" hidden><code></code><span></span></div>
+<div id="dictation" hidden><span role="status"></span><time aria-hidden="true"></time></div>
 <form id="form"><div id="chips" hidden></div><textarea id="input" rows="3" placeholder="Pose ta question… (Maj + glisser un fichier)" aria-label="Question"></textarea>
 <div class="bar"><select id="who" aria-label="Service" title="IA qui répond"><option value="">Auto</option><option value="ollama">Ollama Cloud</option><option value="antigravity">Antigravity</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
 <select id="model" aria-label="Modèle" title="Modèle de cette IA. « Modèle auto » suit l’ordre des modèles." hidden></select>
@@ -115,19 +118,20 @@ class Chat {
 <select id="level" aria-label="Permissions" title="Permissions : ce que l’agent fait sans demander"><option value="equilibre">Équilibré</option><option value="prudent">Prudent</option><option value="libre">Libre (filtré)</option></select>
 <button type="button" id="pick" class="ghost icon" title="Joindre un fichier de l’ordinateur" aria-label="Joindre un fichier"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M12.5 7.5 8 12a3 3 0 0 1-4.2-4.2l5-5a2 2 0 0 1 2.8 2.8l-5 5a1 1 0 0 1-1.4-1.4L9.5 5"/></svg></button>
 <button type="button" id="attach" class="ghost icon" title="Joindre la sélection, ou le fichier ouvert" aria-label="Joindre le code">&lt;/&gt;</button>
+<button type="button" id="mic" class="ghost icon" title="Dicter" aria-label="Dicter" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="1.8" width="4" height="7.4" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.2"/></svg></button>
 <button id="send" type="submit" class="icon" title="Envoyer" aria-label="Envoyer">↑</button></div>
 <div id="foot"><div id="agent" aria-live="polite"></div><button type="button" id="context" disabled></button></div></form>
 <script nonce="${nonce}" src="${uri('chat.js')}"></script></body></html>`;
     view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.post({ type: 'error', text: e.message })));
-    view.onDidDispose(() => { this.view = undefined; for (const conv of this.conversations.values()) conv.denyAll(); });
-    view.onDidChangeVisibility(() => { if (view.visible) this.look(); this.badge(); });
+    view.onDidDispose(() => { this.view = undefined; this.dictation.cancel(); for (const conv of this.conversations.values()) conv.denyAll(); });
+    view.onDidChangeVisibility(() => { if (view.visible) this.look(); else this.dictation.stop(); this.badge(); });
     this.badge();
   }
 
   async onMessage(m) {
     // Un message peut arriver juste après un changement de conversation : il dit d'où il vient.
     const conv = this.conversations.get(m.conv) || this.current;
-    if (m.type === 'ready') { this.current.show(); this.look(); this.badge(); this.sendQuota(); this.refresh(); }
+    if (m.type === 'ready') { this.current.show(); this.look(); this.badge(); this.dictation.show(); this.sendQuota(); this.refresh(); }
     else if (m.type === 'permission-answer') conv.reply(m.id, m.ok, m.always);
     else if (m.type === 'trust') await vscode.commands.executeCommand('workbench.trust.manage');
     else if (m.type === 'ask') await conv.ask(m);
@@ -138,6 +142,8 @@ class Chat {
     else if (m.type === 'unqueue') conv.unqueue(m.id);
     else if (m.type === 'attach') conv.attach();
     else if (m.type === 'pick') await conv.pick();
+    else if (m.type === 'dictate') await this.dictation.toggle();
+    else if (m.type === 'dictate-cancel') this.dictation.cancel();
     else if (m.type === 'drop-uris') conv.addSources(m.uris.filter((u) => String(u).startsWith('file:')).map((u) => ({ path: fileURLToPath(u) })));
     else if (m.type === 'drop') conv.addSources(m.files.map((f) => ({ name: String(f.name), data: Buffer.from(String(f.data), 'base64') })));
     else if (m.type === 'detach') conv.detach(m.id);
@@ -311,6 +317,7 @@ async function activate(ctx) {
   chat.listModels = (provider) => compose.modelsOf(provider);
   const reg = (id, fn) => ctx.subscriptions.push(vscode.commands.registerCommand(id, fn));
   ctx.subscriptions.push(vscode.window.registerWebviewViewProvider('aiguilleur.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
+  ctx.subscriptions.push(chat.dictation);
   ctx.subscriptions.push({ dispose: () => { for (const conv of chat.conversations.values()) { conv.queue = []; conv.abort?.abort(); } compose.panel?.dispose?.(); } });
   ctx.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
     if (!chat.applying && !compose.saving && e.affectsConfiguration('aiguilleur')) { chat.refresh(); compose.sync(); }

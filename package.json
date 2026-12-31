@@ -2,7 +2,7 @@
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
   "description": "Agent qui répartit les demandes entre Claude Code, Antigravity, Codex et Ollama Cloud selon la difficulté et les quotas.",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "publisher": "local",
   "author": "Antonin Bareau (https://antoninbareau.eu)",
   "repository": {
@@ -427,6 +427,37 @@
           "scope": "machine",
           "description": "Délai maximal du modèle de décision, en secondes. Au-delà, les règles locales jugent.",
           "order": 35
+        },
+        "aiguilleur.dictation.model": {
+          "type": "string",
+          "enum": [
+            "",
+            "leger",
+            "precis"
+          ],
+          "enumItemLabels": [
+            "Demander",
+            "Léger",
+            "Précis"
+          ],
+          "enumDescriptions": [
+            "La question est posée à la première dictée, sauf si un modèle est déjà sur l’ordinateur.",
+            "190 Mo. Pour un ordinateur modeste.",
+            "574 Mo. Se trompe moins, demande plus de mémoire."
+          ],
+          "default": "",
+          "scope": "machine",
+          "order": 36,
+          "description": "Modèle Whisper de la dictée vocale. La transcription se fait sur cet ordinateur."
+        },
+        "aiguilleur.dictation.language": {
+          "type": "string",
+          "default": "fr",
+          "pattern": "^([a-z]{2,3}|auto)$",
+          "patternErrorMessage": "Écris un code de langue (« fr », « nl », « en ») ou « auto ».",
+          "scope": "machine",
+          "order": 37,
+          "description": "Langue dictée : code à deux ou trois lettres, ou « auto » pour la deviner."
         },
         "aiguilleur.agent.reviewModel": {
           "type": "string",

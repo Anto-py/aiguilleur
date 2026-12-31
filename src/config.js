@@ -31,6 +31,7 @@ const cfg = () => {
     reviewModel: String(c.get('agent.reviewModel') || '').trim(),
     effort: EFFORTS.includes(c.get('reasoning')) && c.get('reasoning') !== 'auto' ? c.get('reasoning') : undefined,
     delegation: c.get('delegation.enabled') !== false,
+    dictation: { model: c.get('dictation.model') || '', language: /^([a-z]{2,3}|auto)$/.test(c.get('dictation.language')) ? c.get('dictation.language') : 'fr' },
     enabled,
     order,
     profiles,

@@ -68,6 +68,9 @@ body.drag{outline:2px dashed var(--vscode-focusBorder);outline-offset:-4px}
 #busy{display:flex;align-items:center;gap:8px;padding:3px 12px;font-size:11px;color:var(--vscode-descriptionForeground)}
 #long{display:flex;gap:6px;padding:0 12px 3px;font-size:11px;color:var(--vscode-descriptionForeground)}#long[hidden]{display:none}
 #long code{font-family:inherit;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#long span{flex:none}
+#dictation{display:flex;gap:8px;padding:3px 12px;font-size:11px;color:var(--vscode-descriptionForeground)}
+#dictation time{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+#mic.on{color:var(--vscode-errorForeground);border-color:currentColor}
 #busy-time{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
 .rail{position:relative;flex:none;width:34px;height:14px}.rail svg{display:block;opacity:.45}
 .rail i{position:absolute;top:0;left:0;width:6px;height:6px;border-radius:50%;background:var(--vscode-charts-blue);offset-rotate:0deg;opacity:0;animation:train 2.4s ease-in-out infinite}
