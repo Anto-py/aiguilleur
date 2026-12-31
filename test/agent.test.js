@@ -140,7 +140,7 @@ test('quota épuisé après une modification : l’erreur dit ce qui a changé',
 test('quota épuisé après une commande : elle est notée pour l’IA qui reprendra', async () => {
   const { error } = await run('commande puis quota', { allow: true });
   assert.deepEqual(error.actions, ['rm x : fait']);
-  assert.deepEqual(error.steps, [{ kind: 'execute', title: 'Lance une commande', command: 'rm x', fate: 'fait' }]);
+  assert.deepEqual(error.steps, [{ id: 't1', kind: 'execute', title: 'Lance une commande', command: 'rm x', fate: 'fait' }]);
 });
 
 test('arrêté pendant une demande : la commande n’est pas notée comme refusée', async () => {

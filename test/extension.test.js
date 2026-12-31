@@ -296,6 +296,64 @@ test('Arrêter refuse la demande en attente', async () => {
   assert.equal(answer, false);
 });
 
+// Une réponse type : du texte, une action, du texte, une commande demandée, un sous-agent, une action cachée, la fin.
+const story = async (o, end) => {
+  o.onText('Je regarde.');
+  o.onTool({ id: 'a', kind: 'read', title: 'Lit a.js', status: 'pending' });
+  o.onText('\n\nJe lance.');
+  o.onTool({ id: 'a', kind: 'read', title: 'Lit a.js', status: 'completed' });
+  o.onTool({ id: 'b', kind: 'execute', title: 'Efface x', command: 'rm x', status: 'pending' });
+  const ok = await o.onPermission({ toolCallId: 'b', kind: 'execute', rawInput: { command: 'rm x' } });
+  o.onTool({ id: 'b', kind: 'execute', title: 'Efface x', command: 'rm x', status: ok ? 'completed' : 'failed' });
+  o.onSubagent({ id: 's', objectif: 'Relire', state: 'done' });
+  o.onTool({ id: 'h', kind: 'other', title: 'Agent', hidden: true });
+  o.onText('\n\nFini.');
+  return end();
+};
+const TEXT = 'Je regarde.\n\nJe lance.\n\nFini.';
+const answerAsk = async (c, ok) => { while (!c.posted.some((m) => m.type === 'permission')) await soon(); await provider.onMessage({ type: 'permission-answer', id: c.posted.find((m) => m.type === 'permission').id, ok }); };
+const placed = (item) => item.steps.map((s) => [item.text.slice(0, s.at), s.title, s.answer, s.fate]);
+
+test('chaque action garde sa place dans le texte, avec ta réponse, une fois la réponse finie', async () => {
+  const c = await agentChat((o) => story(o, () => ({ text: TEXT, model: 'opus', agent: true, acted: true })));
+  const running = c.ask();
+  await answerAsk(c, true);
+  await running;
+  const item = c.posted.filter((m) => m.type === 'done').at(-1).item;
+  assert.deepEqual(placed(item), [['Je regarde.', 'Lit a.js', undefined, undefined], ['Je regarde.\n\nJe lance.', 'Efface x', 'autorisé par toi', undefined]]);
+  assert.equal(item.subs[0].at, 'Je regarde.\n\nJe lance.'.length);
+  assert.ok(item.subs[0].n > item.steps[1].n, 'le sous-agent vient après la commande');
+  assert.equal(provider.history.read(provider.current.id).items.at(-1).steps.length, 2, 'gardé sur le disque');
+});
+
+test('interrompue, la réponse garde ses actions à leur place, avec leur sort ; arrêter n’est pas un refus', async () => {
+  const c = await agentChat((o) => story(o, () => { throw Object.assign(new Error('panne'), { kind: 'error', acted: true, text: TEXT, actions: ['rm x : refusé'], steps: [{ id: 'b', fate: 'refusé' }] }); }));
+  let running = c.ask();
+  await answerAsk(c, false);
+  await running;
+  const item = c.posted.filter((m) => m.type === 'load').at(-1).items.at(-1);
+  assert.ok(item.interrupted);
+  assert.deepEqual(placed(item).at(-1), ['Je regarde.\n\nJe lance.', 'Efface x', 'refusé par toi', 'refusé']);
+  const d = await agentChat((o) => story(o, () => { throw Object.assign(new Error('Arrêté'), { kind: 'cancel', acted: true, text: TEXT, steps: [] }); }));
+  running = d.ask();
+  while (!d.posted.some((m) => m.type === 'permission')) await soon();
+  await provider.onMessage({ type: 'stop' });
+  await running;
+  assert.equal(d.posted.filter((m) => m.type === 'load').at(-1).items.at(-1).steps.at(-1).answer, undefined);
+});
+
+test('revenir sur une réponse en cours rejoue le texte et les actions dans l’ordre', async () => {
+  const c = await agentChat((o) => story(o, () => ({ text: TEXT, model: 'opus', agent: true })));
+  const running = c.ask();
+  while (!c.posted.some((m) => m.type === 'permission')) await soon();
+  c.posted.length = 0;
+  provider.current.show();
+  const seen = c.posted.filter((m) => ['text', 'tool', 'permission'].includes(m.type)).map((m) => (m.type === 'text' ? m.text : m.type === 'tool' ? m.title : 'accord'));
+  assert.deepEqual(seen, ['Je regarde.', 'Lit a.js', '\n\nJe lance.', 'Efface x', 'accord']);
+  await answerAsk(c, true);
+  await running;
+});
+
 test('sans dossier approuvé : simple chat', async () => {
   const c = await agentChat(async () => { throw new Error('ne doit pas être appelé'); });
   vscode.workspace.isTrusted = false;

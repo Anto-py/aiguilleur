@@ -207,7 +207,7 @@ async function runAgent(spec, { messages, resume, root, level, delegation, hold,
     });
   const journal = () => tried().map(({ call: c, fate }) => `${String(c.rawInput?.command || c.title || c.kind || 'action').replace(/\s+/g, ' ').slice(0, 200)} : ${fate}`);
   // Le même relevé, pour toi : des phrases.
-  const steps = () => tried().map(({ call: c, fate }) => { const p = phrase(c, local); return { kind: c.kind, title: p.title, command: p.command?.slice(0, 2000), fate }; });
+  const steps = () => tried().map(({ call: c, fate }) => { const p = phrase(c, local); return { id: c.toolCallId, kind: c.kind, title: p.title, command: p.command?.slice(0, 2000), fate }; });
   // Une adresse courte dans le projet, complète en dehors.
   const local = (file) => { const rel = path.relative(root, path.resolve(root, file)); return rel && !rel.startsWith('..') ? rel : file; };
   // Où l'agent a regardé : l'IA suivante saura quoi rouvrir.

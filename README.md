@@ -89,7 +89,7 @@ Pendant une réponse, une ligne au-dessus de la saisie montre l'activité (réfl
 
 Tu peux écrire pendant une réponse : **Entrée** met le message en attente, et il part quand la réponse est finie, avec ses pièces jointes et l'IA choisie. « Arrêter » le fait partir aussitôt ; la question arrêtée reste dans la conversation. Après une panne (quota, connexion), rien ne part : le message revient dans le champ de saisie. « Reprendre » le retire de la file.
 
-Les actions de l'agent (commandes, fichiers lus) défilent dans une fenêtre de quatre lignes. Les demandes d'accord restent en dehors.
+Les actions de l'agent (commandes, fichiers lus ou modifiés) et ses sous-agents s'affichent dans le texte, à l'endroit où ils ont eu lieu, et y restent une fois la réponse finie. Plus de quatre actions d'affilée tiennent dans un encadré de quatre lignes, qui défile. Une demande d'accord attend en bas de la réponse ; ensuite, la ligne de l'action garde ta décision (« autorisé par toi », « refusé par toi »).
 
 En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inconnu) ; le survol donne le détail et l'heure de remise à zéro.
 

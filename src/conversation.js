@@ -12,7 +12,7 @@ const D = require('./delegation');
 const J = require('./decision');
 const R = require('./review');
 const { editedPaths, insideProject, grantKey, networkHost, outsideSandbox, reviewable } = require('./policy');
-const { said } = require('./phrase');
+const { phrase, said } = require('./phrase');
 const { answer, trim, NAMES } = require('./engine');
 const { isReply } = require('./router');
 const { titleOf } = require('./history');
@@ -94,11 +94,23 @@ class Conversation {
   }
   track(m) {
     const live = this.live;
-    if (['slot', 'deciding', 'start'].includes(m.type)) Object.assign(live, { stage: m, text: '', tools: new Map(), notes: [] });
-    else if (m.type === 'text') live.text += m.text;
-    else if (m.type === 'tool') live.tools.set(m.id, m);
-    else if (m.type === 'agent-note') live.notes.push(m);
+    if (['slot', 'deciding', 'start'].includes(m.type)) {
+      Object.assign(live, { stage: m, text: '', tools: new Map(), notes: [] });
+      // Une autre IA prend le relais : son texte repart de zéro, les sous-agents déjà lancés restent en tête.
+      for (const s of this.turn?.subs || []) s.at = 0;
+    } else if (m.type === 'text') live.text += m.text;
+    else if (m.type === 'tool') {
+      const { at, n } = live.tools.get(m.id) || this.place();
+      live.tools.set(m.id, { ...m, at, n });
+    } else if (m.type === 'agent-note') live.notes.push({ ...m, ...this.place() });
     else if (m.type === 'context') live.context = m;
+  }
+  // L'endroit du fil où l'on en est : « at », la position dans le texte ; « n », l'ordre d'arrivée.
+  place() { return this.live ? { at: this.live.text.length, n: ++this.live.n } : { at: 0, n: 0 }; }
+  // Les actions de la réponse, à leur place dans le texte, pour la conversation enregistrée.
+  steps(fates = new Map()) {
+    return [...(this.live?.tools.values() || [])].filter((t) => !t.hidden).map(({ id, at, n, kind, title, command, status, answer }) => ({
+      at, n, kind, title, command: command?.slice(0, 2000), status, answer, fate: fates.get(id) }));
   }
   // Redessine tout : les messages, puis la réponse là où elle en est.
   show({ carry } = {}) {
@@ -108,10 +120,14 @@ class Conversation {
     for (const m of this.missed.splice(0)) send(m);
     if (live?.stage) {
       send(live.stage);
-      if (live.text) send({ type: 'text', text: live.text });
-      for (const m of [...live.tools.values(), ...live.notes]) send(m);
+      // Dans l'ordre où tout est arrivé : un bout de texte, ce qui s'est passé là, la suite du texte.
+      const events = [...live.tools.values(), ...live.notes, ...(this.turn?.subs || []).map((sub) => ({ type: 'sub', sub, at: sub.at, n: sub.n }))]
+        .sort((a, b) => a.at - b.at || a.n - b.n);
+      let from = 0;
+      const upTo = (at) => { if (at > from) send({ type: 'text', text: live.text.slice(from, at) }); from = Math.max(from, at); };
+      for (const m of events) { upTo(m.at); send(m); }
+      upTo(live.text.length);
     }
-    for (const sub of this.turn?.subs || []) send({ type: 'sub', sub });
     for (const { payload } of this.asks.values()) send(payload);
     if (live?.context) send(live.context);
     this.postPending(); this.postQueue();
@@ -148,7 +164,7 @@ class Conversation {
     const key = grantKey(call);
     if (key && this.grants.has(key)) return Promise.resolve(true);
     const id = ++this.host.askId, payload = { type: 'permission', id, provider, sub, reason, ...describe(call, root) };
-    return new Promise((resolve) => { this.asks.set(id, { resolve, payload, key }); this.post(payload); this.host.attention(this); });
+    return new Promise((resolve) => { this.asks.set(id, { resolve, payload, key, call, root }); this.post(payload); this.host.attention(this); });
   }
   // En libre, Claude et Codex ont leur propre juge. Pour Ollama, qui n'en a pas, et Antigravity, dont le filtre hésite, celui-ci
   // répond quand l'action est sans danger. Sinon, ou s'il se tait, la question te revient avec sa raison.
@@ -172,8 +188,25 @@ class Conversation {
     }
     return this.askUser(call, root, provider, sub, reason);
   }
-  reply(id, ok, always) { const ask = this.asks.get(id); if (ask) { this.asks.delete(id); if (ok === true && always === true && ask.key) this.grants.add(ask.key); ask.resolve(ok === true); this.host.attention(this); } }
-  denyAll() { for (const id of [...this.asks.keys()]) this.reply(id, false); }
+  reply(id, ok, always) {
+    const ask = this.asks.get(id);
+    if (!ask) return;
+    if (ok === true && always === true && ask.key) this.grants.add(ask.key);
+    if (!ask.payload.sub) this.answered(id, ask, ok === true);
+    this.close(id, ok === true);
+  }
+  close(id, ok) { const ask = this.asks.get(id); this.asks.delete(id); ask.resolve(ok); this.host.attention(this); }
+  // Ta réponse reste dans le fil, sur la ligne de l'action.
+  answered(askId, { call, root }, ok) {
+    if (!this.live) return;
+    const id = call.toolCallId || `accord:${askId}`, answer = ok ? 'autorisé par toi' : 'refusé par toi';
+    this.live.answers.set(id, answer);
+    const local = (f) => (insideProject(root, f) ? path.relative(root, path.resolve(root, f)) || f : f);
+    const known = this.live.tools.get(id) || { type: 'tool', id, kind: call.kind, ...phrase(call, local) };
+    if (!known.hidden) this.post({ ...known, answer });
+  }
+  // « Arrêter » ferme les demandes : ce n'est pas un refus de ta part.
+  denyAll() { for (const id of [...this.asks.keys()]) this.close(id, false); }
   attach() {
     const ed = vscode.window.activeTextEditor || vscode.window.visibleTextEditors[0];
     const error = (text) => this.post({ type: 'error', text });
@@ -234,7 +267,7 @@ class Conversation {
 
   async execute({ forced, model, minTier }) {
     const abort = (this.abort = new AbortController());
-    this.live = { since: Date.now(), text: '', tools: new Map(), notes: [] };
+    this.live = { since: Date.now(), text: '', tools: new Map(), notes: [], answers: new Map(), n: 0 };
     this.touched.clear(); this.warnings.clear();
     abort.signal.addEventListener('abort', () => this.denyAll(), { once: true });
     this.post({ type: 'busy', busy: true });
@@ -287,7 +320,8 @@ class Conversation {
         ask: (step, msgs, onText) => this.orchestrate(step, msgs, onText, c, abort.signal, { turn, give: tier === 'difficile' || asked }),
       });
       this.settle(turn);
-      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: [...(r.notes || []), ...this.warnings.values()], fallback: r.fallback, agent: r.agent, acted: r.acted, changed: r.changed, context: r.context, dropped: r.dropped, resumed: r.resumed, session: !!r.kept, report: r.report, ...(turn.subs.length ? { subs: turn.subs } : {}) };
+      const steps = this.steps();
+      const item = { role: 'assistant', text: r.text, tier: r.tier, provider: r.provider, model: r.model, reasons: r.reasons, notes: [...(r.notes || []), ...this.warnings.values()], fallback: r.fallback, agent: r.agent, acted: r.acted, changed: r.changed, context: r.context, dropped: r.dropped, resumed: r.resumed, session: !!r.kept, report: r.report, ...(steps.length ? { steps } : {}), ...(turn.subs.length ? { subs: turn.subs } : {}) };
       this.items.push(item);
       if (r.kept) this.sessions[r.provider] = { ...r.kept, seen: this.items.length };
       this.post({ type: 'done', item });
@@ -301,7 +335,7 @@ class Conversation {
         const why = e.kind === 'cancel' ? 'arrêt demandé' : e.kind === 'limit' ? 'limite atteinte' : e.message;
         if (e.kind === 'limit') this.host.quota.block(e.provider, e.resetsAt ? e.resetsAt * 1000 : undefined, e.family);
         this.items.push({ role: 'assistant', text: `${e.text ? `${e.text}\n\n` : ''}**Interrompu :** ${why}. Vérifie ce qui a été fait avant de continuer.`,
-          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, notes: [...this.warnings.values()], changed: e.changed, actions: e.actions, steps: e.steps, read: e.read, ...(this.turn?.subs.length ? { subs: this.turn.subs } : {}) });
+          tier: e.tier, provider: e.provider, reasons: e.reasons, agent: true, acted: true, interrupted: true, notes: [...this.warnings.values()], changed: e.changed, actions: e.actions, steps: this.steps(new Map((e.steps || []).map((s) => [s.id, s.fate]))), read: e.read, ...(this.turn?.subs.length ? { subs: this.turn.subs } : {}) });
         this.post({ type: 'load', items: this.items });
         if (back.length) {
           this.giveBack(back);
@@ -343,7 +377,7 @@ class Conversation {
   internal(sub, provider) {
     if (!this.turn) return;
     let card = this.turn.subs.find((s) => s.id === sub.id);
-    if (!card) this.turn.subs.push((card = { interne: true, provider }));
+    if (!card) this.turn.subs.push((card = { interne: true, provider, ...this.place() }));
     Object.assign(card, sub);
     this.post({ type: 'sub', sub: card });
   }
@@ -417,7 +451,7 @@ class Conversation {
 
   // Une mission : mêmes niveaux, ordre, quotas et accords qu'une question, sans le droit de déléguer.
   async delegate(mission, c, signal, turn, hold) {
-    const card = { id: ++this.subId, state: 'running', objectif: mission.objectif, fichiers: mission.fichiers, limites: mission.limites, attendu: mission.reponse_attendue };
+    const card = { id: ++this.subId, state: 'running', objectif: mission.objectif, fichiers: mission.fichiers, limites: mission.limites, attendu: mission.reponse_attendue, ...this.place() };
     const update = (patch) => { Object.assign(card, patch); this.post({ type: 'sub', sub: card }); };
     const keep = ({ acted, changed }) => { turn.acted = turn.acted || !!acted; for (const f of changed || []) turn.changed.add(f); };
     turn.subs.push(card);
@@ -474,7 +508,7 @@ class Conversation {
       onSession: (id) => { if (root && ['claude', 'codex'].includes(step.provider)) this.opened.push({ provider: step.provider, id, root, ...(sub ? { sub: true } : {}) }); },
       onChange: (files) => this.host.touch(this, files.map((f) => realPath(path.resolve(root, f)))),
       onSubagent: sub ? undefined : (s) => this.internal(s, step.provider),
-      onTool: sub ? (tool) => { if (!tool.hidden) update({ action: tool.title, command: A.runningCommand(sub.command, tool) }); } : (tool) => this.post({ type: 'tool', ...tool }),
+      onTool: sub ? (tool) => { if (!tool.hidden) update({ action: tool.title, command: A.runningCommand(sub.command, tool) }); } : (tool) => this.post({ type: 'tool', ...tool, answer: this.live?.answers.get(tool.id) }),
       onNote: sub ? (note) => update({ note }) : (text) => this.post({ type: 'agent-note', text }),
       onContext: sub ? () => {} : (context) => this.post({ type: 'context', context }),
       onPermission: sub ? async (call) => {

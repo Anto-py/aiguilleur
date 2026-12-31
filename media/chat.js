@@ -73,18 +73,80 @@ function subCard(s, open) {
   }
   return card;
 }
-function subPanel(list, previous) {
-  const open = new Set([...(previous?.querySelectorAll('details[open]') || [])].map((d) => d.dataset.id));
-  const panel = el('div', 'subs');
-  const done = list.filter((s) => s.state === 'done').length;
-  panel.append(el('div', 'subs-title', `Sous-agents · ${done} terminé${done > 1 ? 's' : ''} sur ${list.length}`), ...list.map((s) => subCard(s, open.has(String(s.id)))));
-  return panel;
+// Le fil d'une réponse : le texte, les actions et les sous-agents, dans l'ordre où ils sont arrivés.
+// Le même code dessine une réponse en cours et une réponse enregistrée.
+const newFlow = () => ({ box: el('div', 'flow'), lines: new Map(), cards: new Map(), dirty: new Set() });
+// Le dernier bloc s'il est de cette sorte, sinon un nouveau à la suite.
+function block(flow, cls) {
+  const last = flow.box.lastElementChild;
+  if (last?.classList.contains(cls)) return last;
+  const e = el('div', cls); flow.box.append(e); return e;
 }
-function drawSubs() {
-  if (!subs.size) return;
-  const panel = subPanel([...subs.values()], live.subs);
-  if (live.subs) live.subs.replaceWith(panel); else live.box.insertBefore(panel, live.actions);
-  live.subs = panel;
+function write(flow, text) {
+  // Une ligne vide entre deux actions ne les sépare pas.
+  if (!text.trim() && !flow.box.lastElementChild?.classList.contains('said')) return;
+  const said = block(flow, 'said');
+  said.raw = (said.raw || '') + text; flow.dirty.add(said);
+}
+function drawText(flow) { for (const said of flow.dirty) said.replaceChildren(markdown(said.raw)); flow.dirty.clear(); }
+function putSub(flow, s) {
+  const id = String(s.id), old = flow.cards.get(id), card = subCard(s, !!old?.open);
+  flow.cards.set(id, card);
+  if (old) old.replaceWith(card);
+  else { const panel = block(flow, 'subs'); if (!panel.firstChild) panel.append(el('div', 'subs-title')); panel.append(card); }
+  const panel = card.parentElement, all = panel.querySelectorAll('.sub').length, done = panel.querySelectorAll('.sub.done').length;
+  panel.firstChild.textContent = `Sous-agents · ${done} terminé${done > 1 ? 's' : ''} sur ${all}`;
+}
+// Ce qu'une action est devenue : ta réponse, puis son résultat s'il n'est pas bon ou pas connu.
+function fateOf({ answer, status, fate }) {
+  if (answer === 'refusé par toi') return answer;
+  const end = fate ? (fate === 'fait' ? '' : fate) : status === 'failed' ? (answer ? 'échoué' : 'refusé ou échoué') : '';
+  return [answer, end].filter(Boolean).join(', ');
+}
+function putTool(flow, t) {
+  const old = flow.lines.get(t.id);
+  if (t.hidden) {
+    const steps = old?.closest('.steps');
+    old?.remove(); flow.lines.delete(t.id);
+    if (steps) { if (steps.querySelector('.tool')) frame(steps); else steps.remove(); }
+    return;
+  }
+  const fate = fateOf(t), key = JSON.stringify([t.kind, t.title, t.command, fate]);
+  // Inchangée, la ligne reste : la redessiner ferait perdre la sélection et le clavier.
+  if (old?.dataset.key === key) return;
+  const line = toolLine(t, fate && ` (${fate})`, old);
+  line.dataset.key = key; if (/refusé|échoué/.test(fate)) line.classList.add('bad');
+  flow.lines.set(t.id, line);
+  const steps = old?.closest('.steps') || block(flow, 'steps');
+  const follow = steps.scrollHeight - steps.scrollTop - steps.clientHeight < 8; // on ne ramène pas qui est remonté lire
+  if (old) old.replaceWith(line); else steps.append(line);
+  frame(steps);
+  if (follow) toEnd(steps);
+}
+// Plus de quatre actions d'affilée : un encadré de quatre lignes, qui défile et suit la dernière.
+const SHOWN = 4;
+function frame(steps) {
+  const boxed = steps.querySelectorAll('.tool').length > SHOWN;
+  if (boxed === steps.classList.contains('boxed')) return;
+  steps.classList.toggle('boxed', boxed);
+  if (boxed) { steps.tabIndex = 0; steps.setAttribute('role', 'group'); steps.setAttribute('aria-label', 'Actions de l’agent'); }
+  else for (const name of ['tabindex', 'role', 'aria-label']) steps.removeAttribute(name);
+}
+const toEnd = (steps) => { steps.scrollTop = steps.scrollHeight; };
+// Une réponse enregistrée : « at » dit où chaque action a eu lieu dans le texte.
+// Avant la 0.19.0, il manque : sous-agents en tête, actions à la fin.
+function replay(it) {
+  const flow = newFlow(), text = it.text;
+  const steps = it.steps?.length ? it.steps : (it.actions || []).map((title) => ({ title }));
+  const events = [...(it.subs || []).map((sub) => ({ sub, at: sub.at ?? 0, n: sub.n ?? 0 })), ...steps.map((tool, i) => ({ tool: { ...tool, id: i }, at: tool.at ?? text.length, n: tool.n ?? i }))]
+    .sort((a, b) => a.at - b.at || a.n - b.n);
+  let from = 0;
+  for (const e of events) {
+    if (e.at > from) { write(flow, text.slice(from, e.at)); from = e.at; }
+    if (e.sub) putSub(flow, e.sub); else putTool(flow, e.tool);
+  }
+  write(flow, text.slice(from)); drawText(flow);
+  return flow.box;
 }
 function head(box, it) {
   const meta = el('div', 'meta');
@@ -97,20 +159,12 @@ function head(box, it) {
 function add(it) {
   log.querySelector('.empty')?.remove();
   if (it.role === 'user') { const u = el('div', 'user', it.text); const joined = it.files || (it.file ? [it.file] : []); if (joined.length) u.append(el('small', '', 'Joint : ' + joined.map((f) => f.name).join(', '))); if (it.cancelled) u.append(el('small', '', 'Arrêté avant la réponse')); log.append(u); return; }
-  const b = el('div', 'bot'); head(b, it); if (it.subs?.length) b.append(subPanel(it.subs)); b.append(markdown(it.text));
+  const b = el('div', 'bot'); head(b, it); b.append(replay(it));
   if (it.changed?.length) b.append(el('div', 'changed', 'Fichiers modifiés : ' + it.changed.join(', ')));
-  let tools;
-  if (it.actions?.length) { tools = toolBox(); tools.append(...(it.steps ? it.steps.map((s) => toolLine(s, s.fate === 'fait' ? '' : ` (${s.fate})`)) : [el('div', 'tool', it.actions.join('\n'))])); b.append(tools); }
   if (it.acted) b.dataset.acted = '1';
   if (it.interrupted) b.dataset.interrupted = '1';
   log.append(b);
-  if (tools) tools.scrollTop = tools.scrollHeight;
-}
-// Les actions de l'agent tiennent dans une fenêtre de quatre lignes, qui défile.
-function toolBox() {
-  const box = el('div', 'tools');
-  box.tabIndex = 0; box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Actions de l’agent');
-  return box;
+  b.querySelectorAll('.steps.boxed').forEach(toEnd); // seulement une fois affiché
 }
 // Une action : sa phrase, et la commande exacte quand on déplie.
 function toolLine(t, note = '', old) {
@@ -227,30 +281,16 @@ function quota(st, services) {
     d.append(el('b', '', BRIEF[p]), el('span', '', brief), m); q.append(d);
   }
 }
-// La réponse en cours : le texte, puis les actions et les demandes, qui ne sont pas réécrites.
-function start(intro, first) {
+// La réponse en cours : son fil, puis les demandes d'accord sans réponse, toujours en bas.
+function start(intro) {
   live?.box.remove();
-  const box = el('div', 'bot'), body = el('div', first?.cls || '', first?.text), actions = el('div', 'actions');
+  const box = el('div', 'bot'), flow = newFlow(), asks = el('div');
   if (intro) head(box, intro);
-  box.append(body, actions); log.append(box);
-  live = { box, body, actions, lines: new Map(), text: '' };
-  drawSubs();
+  box.append(flow.box, asks); log.append(box);
+  live = { box, flow, asks };
+  for (const s of subs.values()) putSub(flow, s);
 }
 const ICONS = { edit: '✎', execute: '$', delete: '✕', move: '→', read: '○', search: '○', fetch: '↗' };
-function tool(t) {
-  const old = live.lines.get(t.id);
-  if (t.hidden) { old?.remove(); live.lines.delete(t.id); return; }
-  // En tête des actions : les demandes d'accord restent dessous, hors de la fenêtre.
-  if (!live.tools) { live.tools = toolBox(); live.actions.prepend(live.tools); }
-  const box = live.tools, follow = box.scrollHeight - box.scrollTop - box.clientHeight < 8; // on ne ramène pas qui est remonté lire
-  const note = t.status === 'failed' ? ' (refusé ou échoué)' : '', key = JSON.stringify([t.kind, t.title, t.command, note]);
-  // Inchangée, la ligne reste : la redessiner ferait perdre la sélection et le clavier.
-  if (old?.dataset.key === key) return;
-  const line = toolLine(t, note, old);
-  line.dataset.key = key; live.lines.set(t.id, line);
-  if (old) old.replaceWith(line); else box.append(line);
-  if (follow) box.scrollTop = box.scrollHeight;
-}
 const ASK = { execute: 'lancer une commande', edit: 'modifier un fichier', delete: 'supprimer', move: 'déplacer', fetch: 'aller sur le web', network: 'se connecter à un site', read: 'lire' };
 function permission(m) {
   if (!live) start();
@@ -275,10 +315,10 @@ function permission(m) {
   if (m.repeat) choices.splice(1, 0, ['Autoriser pour cette conversation', true, 'ghost', true]);
   for (const [text, ok, cls, always] of choices) {
     const b = el('button', cls, text); b.type = 'button';
-    b.onclick = () => { tell({ type: 'permission-answer', id: m.id, ok, always }); bar.replaceChildren(el('span', '', always ? 'Autorisé pour cette conversation' : ok ? 'Autorisé' : 'Refusé')); waiting.delete(m.id); activity(); };
+    b.onclick = () => { tell({ type: 'permission-answer', id: m.id, ok, always }); card.remove(); waiting.delete(m.id); activity(); };
     bar.append(b);
   }
-  card.append(bar); live.actions.append(card); waiting.add(m.id); activity(); bottom();
+  card.append(bar); live.asks.append(card); waiting.add(m.id); activity(); bottom();
 }
 // Toujours visible : on doit savoir avant d'envoyer si l'IA peut agir.
 const AGENT = {
@@ -397,7 +437,7 @@ function switchTo(id, carry) {
   grow();
 }
 let pending;
-function draw() { pending = 0; if (!live) return; const n = near(); live.body.replaceChildren(markdown(live.text)); if (n) bottom(); }
+function draw() { pending = 0; if (!live) return; const n = near(); drawText(live.flow); if (n) bottom(); }
 
 addEventListener('message', ({ data: m }) => {
   if (m.type === 'load') {
@@ -410,17 +450,17 @@ addEventListener('message', ({ data: m }) => {
   } else if (m.type === 'busy') { if (m.busy) subs.clear(); setBusy(m.busy); }
   else if (m.type === 'sub') {
     if (!live) start();
-    const n = near(); subs.set(m.sub.id, m.sub); follow(`sub:${m.sub.id}`, m.sub.state === 'running' ? m.sub.command : undefined); drawSubs(); if (n) bottom();
+    const n = near(); subs.set(m.sub.id, m.sub); follow(`sub:${m.sub.id}`, m.sub.state === 'running' ? m.sub.command : undefined); putSub(live.flow, m.sub); if (n) bottom();
     const running = [...subs.values()].filter((s) => s.state === 'running').length;
     if (running) activity(`${running} sous-agent${running > 1 ? 's' : ''} au travail…`); else does('réfléchit');
   }
   else if (m.type === 'start') { running.clear(); worker = BRIEF[m.provider]; does('réfléchit'); start(m); bottom(); }
   else if (m.type === 'slot') activity('Trois réponses sont déjà en cours : celle-ci attend son tour');
   else if (m.type === 'deciding') { activity('Choix de l’IA…'); start(); bottom(); }
-  else if (m.type === 'tool' && live) { const n = near(); tool(m); follow(m.id, m.hidden ? undefined : m); if (!m.hidden) does(['completed', 'failed'].includes(m.status) ? 'réfléchit' : 'agit'); if (n) bottom(); }
+  else if (m.type === 'tool' && live) { const n = near(); putTool(live.flow, m); follow(m.id, m.hidden ? undefined : m); if (!m.hidden) does(['completed', 'failed'].includes(m.status) ? 'réfléchit' : 'agit'); if (n) bottom(); }
   else if (m.type === 'permission') permission(m);
-  else if (m.type === 'agent-note' && live) live.actions.append(el('div', 'note', m.text));
-  else if (m.type === 'text' && live) { live.text += m.text; for (const k of running.keys()) if (!k.startsWith('sub:')) running.delete(k); does('écrit'); pending = pending || requestAnimationFrame(draw); }
+  else if (m.type === 'agent-note' && live) live.flow.box.append(el('div', 'note', m.text));
+  else if (m.type === 'text' && live) { write(live.flow, m.text); for (const k of running.keys()) if (!k.startsWith('sub:')) running.delete(k); does('écrit'); pending = pending || requestAnimationFrame(draw); }
   else if (m.type === 'done') { live?.box.remove(); live = null; subs.clear(); const n = near(); add(m.item); contextMeter(m.item); retryButton(); if (n) bottom(); }
   else if (m.type === 'error') { live?.box.remove(); live = null; subs.clear(); log.append(el('div', 'error', m.text)); if (m.restore && (m.restore.force || !input.value)) restore(m.restore.text); bottom(); }
   else if (m.type === 'user') { add(m.item); retryButton(); bottom(); }
