@@ -102,7 +102,7 @@ class Chat {
     view.webview.html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="${uri('chat.css')}"></head><body>
-<div id="quota" aria-label="Quotas"></div><main id="log" aria-live="polite"></main>
+<div id="quota" aria-label="Quotas"></div><main id="log" aria-live="polite" aria-label="Conversation" tabindex="0"></main>
 <div id="queue" aria-label="Messages en attente" hidden></div>
 <div id="busy" hidden><span class="rail" aria-hidden="true"><svg viewBox="0 0 34 14" width="34" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2 10h30M10 10c6 0 6-6 12-6h10"/></svg><i></i><i></i></span><span id="busy-text" role="status"></span><span id="busy-time"></span></div>
 <div id="long" hidden><code></code><span></span></div>

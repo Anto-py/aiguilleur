@@ -4,6 +4,7 @@ let conv; // la conversation affichée
 const drafts = new Map(); // ce qui était en cours de saisie dans les autres
 const tell = (m) => vs.postMessage({ ...m, conv });
 const $ = (id) => document.getElementById(id);
+// « log » porte un tabindex : sans curseur dans la page, VSCodium le remet dans la saisie avant de copier, et la sélection saute.
 const log = $('log'), input = $('input');
 let busy = false, live;
 const subs = new Map(); // les sous-agents de la question en cours
@@ -36,7 +37,8 @@ function markdown(src) {
       while (++i < lines.length && lines[i].trim() !== fence) body.push(lines[i]);
       const box = el('div', 'code'), pre = el('pre'), b = el('button', 'ghost', 'Copier'), text = body.join('\n');
       b.type = 'button';
-      b.onclick = () => { tell({ type: 'copy', text }); b.textContent = 'Copié'; setTimeout(() => { b.textContent = 'Copier'; }, 1500); };
+      // Lu au clic : le bloc a pu s'allonger depuis.
+      b.onclick = () => { tell({ type: 'copy', text: pre.textContent }); b.textContent = 'Copié'; setTimeout(() => { b.textContent = 'Copier'; }, 1500); };
       pre.append(el('code', '', text)); box.append(pre, b); root.append(box);
     } else if ((m = l.match(/^#{1,6}\s+(.*)/))) { flush(); list = null; const h = el('h4'); inline(h, m[1]); root.append(h); }
     else if ((m = l.match(/^\s*([-*]|\d+[.)])\s+(.*)/))) {
@@ -49,6 +51,28 @@ function markdown(src) {
   }
   flush();
   return root;
+}
+
+// Met à jour ce qui est affiché sans le remplacer : redessiner effacerait la sélection, et on ne pourrait plus copier.
+function morph(old, next) {
+  const kids = [...next.childNodes];
+  kids.forEach((n, i) => {
+    const o = old.childNodes[i];
+    if (!o) old.append(n);
+    else if (o.nodeName !== n.nodeName) o.replaceWith(n);
+    else if (n.nodeType === Node.TEXT_NODE) {
+      // Seule la fin qui diffère est réécrite : la sélection tient sur le début.
+      let same = 0;
+      while (same < o.length && o.data[same] === n.data[same]) same++;
+      if (same < o.length || same < n.length) o.replaceData(same, o.length - same, n.data.slice(same));
+    } else {
+      // « open » appartient au lecteur : ce qu'il a déplié le reste.
+      for (const { name } of [...o.attributes]) if (name !== 'open' && !n.hasAttribute(name)) o.removeAttribute(name);
+      for (const { name, value } of n.attributes) if (name !== 'open' && o.getAttribute(name) !== value) o.setAttribute(name, value);
+      morph(o, n);
+    }
+  });
+  while (old.childNodes.length > kids.length) old.lastChild.remove();
 }
 
 const NAMES = { claude: 'Claude Code', antigravity: 'Antigravity', ollama: 'Ollama Cloud', codex: 'Codex' };
@@ -88,11 +112,11 @@ function write(flow, text) {
   const said = block(flow, 'said');
   said.raw = (said.raw || '') + text; flow.dirty.add(said);
 }
-function drawText(flow) { for (const said of flow.dirty) said.replaceChildren(markdown(said.raw)); flow.dirty.clear(); }
+function drawText(flow) { for (const said of flow.dirty) morph(said, markdown(said.raw)); flow.dirty.clear(); }
 function putSub(flow, s) {
-  const id = String(s.id), old = flow.cards.get(id), card = subCard(s, !!old?.open);
+  const id = String(s.id), old = flow.cards.get(id), next = subCard(s, false), card = old || next;
   flow.cards.set(id, card);
-  if (old) old.replaceWith(card);
+  if (old) { old.className = next.className; morph(old, next); }
   else { const panel = block(flow, 'subs'); if (!panel.firstChild) panel.append(el('div', 'subs-title')); panel.append(card); }
   const panel = card.parentElement, all = panel.querySelectorAll('.sub').length, done = panel.querySelectorAll('.sub.done').length;
   panel.firstChild.textContent = `Sous-agents · ${done} terminé${done > 1 ? 's' : ''} sur ${all}`;
@@ -116,10 +140,12 @@ function putTool(flow, t) {
   if (old?.dataset.key === key) return;
   const line = toolLine(t, fate && ` (${fate})`, old);
   line.dataset.key = key; if (/refusé|échoué/.test(fate)) line.classList.add('bad');
-  flow.lines.set(t.id, line);
+  // Dépliable ou non, la ligne change de nature : seul cas où elle est remplacée.
+  const kept = old?.nodeName === line.nodeName ? old : line;
+  flow.lines.set(t.id, kept);
   const steps = old?.closest('.steps') || block(flow, 'steps');
   const follow = steps.scrollHeight - steps.scrollTop - steps.clientHeight < 8; // on ne ramène pas qui est remonté lire
-  if (old) old.replaceWith(line); else steps.append(line);
+  if (kept === old) { old.className = line.className; old.dataset.key = key; morph(old, line); } else if (old) old.replaceWith(line); else steps.append(line);
   frame(steps);
   if (follow) toEnd(steps);
 }
@@ -159,12 +185,27 @@ function head(box, it) {
 function add(it) {
   log.querySelector('.empty')?.remove();
   if (it.role === 'user') { const u = el('div', 'user', it.text); const joined = it.files || (it.file ? [it.file] : []); if (joined.length) u.append(el('small', '', 'Joint : ' + joined.map((f) => f.name).join(', '))); if (it.cancelled) u.append(el('small', '', 'Arrêté avant la réponse')); log.append(u); return; }
+  const b = answerBox(it); log.append(b);
+  b.querySelectorAll('.steps.boxed').forEach(toEnd); // seulement une fois affiché
+}
+function answerBox(it) {
   const b = el('div', 'bot'); head(b, it); b.append(replay(it));
   if (it.changed?.length) b.append(el('div', 'changed', 'Fichiers modifiés : ' + it.changed.join(', ')));
   if (it.acted) b.dataset.acted = '1';
   if (it.interrupted) b.dataset.interrupted = '1';
-  log.append(b);
-  b.querySelectorAll('.steps.boxed').forEach(toEnd); // seulement une fois affiché
+  return b;
+}
+// La réponse est finie : le fil affiché reste en place, ce qui l'entoure prend sa forme définitive.
+function finish(it) {
+  if (!live) return add(it);
+  const { box, flow: { box: shown } } = live, done = answerBox(it), final = done.querySelector('.flow');
+  live = null;
+  shown.querySelectorAll(':scope > .note').forEach((n) => n.remove()); // elles passent en tête
+  morph(shown, final);
+  for (const n of [...box.childNodes]) if (n !== shown) n.remove();
+  const parts = [...done.childNodes], at = parts.indexOf(final);
+  shown.before(...parts.slice(0, at)); shown.after(...parts.slice(at + 1));
+  Object.assign(box.dataset, done.dataset);
 }
 // Une action : sa phrase, et la commande exacte quand on déplie.
 function toolLine(t, note = '', old) {
@@ -201,7 +242,9 @@ function retryButton() {
   last.append(b);
 }
 const bottom = () => { log.scrollTop = log.scrollHeight; };
-const near = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+// Pendant une sélection, la vue ne suit plus : le texte filerait sous la souris.
+const selecting = () => { const s = getSelection(); return !s.isCollapsed && log.contains(s.anchorNode); };
+const near = () => !selecting() && log.scrollHeight - log.scrollTop - log.clientHeight < 80;
 
 function chips(list) {
   const box = $('chips'); box.hidden = !list.length;
@@ -461,7 +504,7 @@ addEventListener('message', ({ data: m }) => {
   else if (m.type === 'permission') permission(m);
   else if (m.type === 'agent-note' && live) live.flow.box.append(el('div', 'note', m.text));
   else if (m.type === 'text' && live) { write(live.flow, m.text); for (const k of running.keys()) if (!k.startsWith('sub:')) running.delete(k); does('écrit'); pending = pending || requestAnimationFrame(draw); }
-  else if (m.type === 'done') { live?.box.remove(); live = null; subs.clear(); const n = near(); add(m.item); contextMeter(m.item); retryButton(); if (n) bottom(); }
+  else if (m.type === 'done') { const n = near(); finish(m.item); subs.clear(); contextMeter(m.item); retryButton(); if (n) bottom(); }
   else if (m.type === 'error') { live?.box.remove(); live = null; subs.clear(); log.append(el('div', 'error', m.text)); if (m.restore && (m.restore.force || !input.value)) restore(m.restore.text); bottom(); }
   else if (m.type === 'user') { add(m.item); retryButton(); bottom(); }
   else if (m.type === 'models') { lists[m.provider] = m.models; if (m.provider === $('who').value) models(); }
