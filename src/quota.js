@@ -5,6 +5,9 @@ const { family } = require('./router');
 // « seven_day_opus » vise une famille ; « seven_day » vise tout le service.
 const limitFamily = (type) => /_(opus|sonnet)$/.exec(type || '')?.[1];
 
+// Chaque service nomme ses périodes à sa façon : « five_hour » ou « 5h », « seven_day », « weekly » ou « 7d ».
+const periodOf = (name) => (/^(five_hour|\d+h)$/.test(name) ? 'session' : /^(seven_day|weekly|7d)$/.test(name) ? 'week' : undefined);
+
 class Quota {
   constructor(store) { this.store = store; this.d = store.get('quota') || {}; }
   save() { return this.store.update('quota', this.d); }
@@ -120,6 +123,11 @@ class Quota {
       if (live.length) {
         const [name, w] = live.reduce((a, b) => (b[1].remaining < a[1].remaining ? b : a));
         Object.assign(o, { remaining: w.remaining, window: name, reset: w.reset });
+      }
+      // Pour l'affichage : une période échue depuis la dernière lecture est repartie à neuf.
+      for (const [name, w] of Object.entries(s.windows || {})) {
+        const period = periodOf(name), renewed = !!w.reset && w.reset <= now;
+        if (period) (o.periods = o.periods || {})[period] = renewed ? { remaining: 1, renewed } : { remaining: w.remaining, reset: w.reset };
       }
       for (const [name, w] of current) {
         const fam = limitFamily(name);

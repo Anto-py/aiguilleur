@@ -144,3 +144,33 @@ test('Ollama : une période neuve affiche un forfait plein, pas un quota inconnu
   assert.equal(new Quota(store()).status(cfg).ollama.remaining, 1);
   assert.equal(new Quota(store()).status({ ...cfg, budget: 0 }).ollama.remaining, undefined);
 });
+
+test('la session et la semaine sont données à part, quel que soit leur nom chez le service', () => {
+  const later = Math.floor(Date.now() / 1000) + 3600, iso = new Date(later * 1000).toISOString();
+  const q = new Quota(store());
+  q.fromClaude({ unifiedWindows: { five_hour: { utilization: 0.21, resetsAt: later }, seven_day: { utilization: 0.06, resetsAt: later }, seven_day_opus: { utilization: 0.9, resetsAt: later } } });
+  q.fromAntigravity({ command: { data: { groups: [{ name: 'Gemini Models', buckets: [
+    { window: 'weekly', remaining_fraction: 0.3, reset_time: iso }, { window: '5h', remaining_fraction: 0.94, reset_time: iso }] }] } } });
+  q.fromCodex({ rateLimits: { primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: later }, secondary: { usedPercent: 50, windowDurationMins: 10080, resetsAt: later } } });
+  const s = q.status(cfg), both = (p) => [s[p].periods.session.remaining, s[p].periods.week.remaining];
+  assert.deepEqual(both('claude'), [0.79, 0.94]);
+  assert.deepEqual(both('antigravity'), [0.94, 0.3]);
+  assert.deepEqual(both('codex'), [0.75, 0.5]);
+  assert.equal(s.antigravity.remaining, 0.3); // le choix de l'IA suit toujours la plus basse
+  assert.equal(s.ollama.periods, undefined);
+});
+
+test('une session échue depuis la dernière lecture s’affiche pleine, sans changer le choix de l’IA', () => {
+  const q = new Quota(store()), now = Math.floor(Date.now() / 1000);
+  q.fromClaude({ unifiedWindows: { five_hour: { utilization: 0.9, resetsAt: now - 60 }, seven_day: { utilization: 0.4, resetsAt: now + 3600 } } });
+  const s = q.status(cfg).claude;
+  assert.deepEqual(s.periods.session, { remaining: 1, renewed: true });
+  assert.equal(s.remaining, 0.6);
+});
+
+test('une limite sur 30 jours n’est ni une session ni une semaine', () => {
+  const q = new Quota(store());
+  q.fromCodex({ rateLimits: { primary: { usedPercent: 12, windowDurationMins: 43200 } } });
+  assert.equal(q.status(cfg).codex.periods, undefined);
+  assert.equal(q.status(cfg).codex.remaining, 0.88);
+});

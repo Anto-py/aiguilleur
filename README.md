@@ -91,7 +91,7 @@ Tu peux écrire pendant une réponse : **Entrée** met le message en attente, et
 
 Les actions de l'agent (commandes, fichiers lus ou modifiés) et ses sous-agents s'affichent dans le texte, à l'endroit où ils ont eu lieu, et y restent une fois la réponse finie. Plus de quatre actions d'affilée tiennent dans un encadré de quatre lignes, qui défile. Une demande d'accord attend en bas de la réponse ; ensuite, la ligne de l'action garde ta décision (« autorisé par toi », « refusé par toi »).
 
-En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inconnu) ; le survol donne le détail et l'heure de remise à zéro.
+En haut du panneau, une ligne donne le quota restant de chaque IA (« ? » : inconnu) : celui de la session de cinq heures, puis, plus gris, celui de la semaine. Un service qui n'a pas ces deux périodes n'a qu'un chiffre. La barre suit la limite la plus basse ; le survol donne le détail et l'heure de remise à zéro.
 
 ## Comment l'IA est choisie
 

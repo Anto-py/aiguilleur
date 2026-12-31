@@ -302,7 +302,8 @@ function models() {
 $('who').onchange = () => { models(); if ($('who').value) tell({ type: 'models', provider: $('who').value }); };
 $('model').onchange = () => { picked[$('who').value] = $('model').value; };
 const BRIEF = { claude: 'Claude', antigravity: 'Antigravity', ollama: 'Ollama', codex: 'Codex' };
-// Une ligne pour toutes les IA ; l'infobulle donne le détail.
+const PERIODS = { session: 'Session (5 h)', week: 'Semaine' };
+// Une ligne pour toutes les IA : la session, puis la semaine en plus gris. L'infobulle donne le détail.
 function quota(st, services) {
   const q = $('quota'); q.textContent = '';
   for (const p of services) {
@@ -310,18 +311,25 @@ function quota(st, services) {
     const d = el('div', s.blocked ? 'off' : pct !== null && pct < 20 ? 'low' : ''), m = el('div', 'meter'), i = el('i');
     i.style.width = (pct ?? 0) + '%'; m.append(i);
     let brief = pct !== null ? `${pct} %` : '?', label = pct !== null ? `${pct} % restant` : 'quota inconnu';
+    const days = /^(\d+)d$/.exec(s.window || '')?.[1];
+    if (days && !s.periods) label += ` sur ${days} jours`;
     if (p === 'ollama' && pct !== null) label += ' (estimation : seul l’usage passé par l’Aiguilleur compte)';
     if (p === 'ollama' && pct === null && s.tokens) { brief = short(s.tokens); label = `${brief} jetons consommés`; }
-    if (s.blocked) { brief = 'bloqué'; label = `bloqué jusqu’à ${when(s.until)}`; }
+    const periods = Object.keys(PERIODS).filter((k) => s.periods?.[k]);
+    const left = (k) => `${Math.round(s.periods[k].remaining * 100)} %`;
+    if (periods.length) label = periods.map((k) => `${PERIODS[k]} : ${left(k)} restant${s.periods[k].renewed ? ', remise à zéro depuis la dernière lecture' : s.periods[k].reset ? `, remise à zéro ${when(s.periods[k].reset)}` : ''}`).join('\n');
+    let week;
+    if (s.blocked) { brief = 'bloqué'; label = `bloqué jusqu’à ${when(s.until)}${periods.length ? `\n${label}` : ''}`; }
     else {
+      if (periods.length) { brief = s.periods.session ? left('session') : ''; week = s.periods.week && left('week'); }
       const families = Object.entries(s.models || {}).filter(([, m]) => m.blocked).map(([f]) => f);
-      if (families.length) { brief += ' ⚠'; label += `, ${families.join(', ')} bloqué`; }
-      if (s.reset) label += `. Remise à zéro : ${when(s.reset)}`;
+      if (families.length) { if (week) week += ' ⚠'; else brief += ' ⚠'; label += `${periods.length ? '\n' : ', '}${families.join(', ')} bloqué`; }
+      if (s.reset && !periods.length) label += `. Remise à zéro : ${when(s.reset)}`;
     }
     const apart = p === 'antigravity' && s.models?.claude;
-    if (apart?.remaining !== undefined && !apart.blocked) label += `. Ses modèles Claude, au quota séparé : ${Math.round(apart.remaining * 100)} % restant`;
-    d.title = `${NAMES[p]} : ${label}`;
-    d.append(el('b', '', BRIEF[p]), el('span', '', brief), m); q.append(d);
+    if (apart?.remaining !== undefined && !apart.blocked) label += `${periods.length ? '\n' : '. '}Ses modèles Claude, au quota séparé : ${Math.round(apart.remaining * 100)} % restant`;
+    d.title = `${NAMES[p]}${periods.length ? '\n' : ' : '}${label}`;
+    d.append(el('b', '', BRIEF[p])); if (brief) d.append(el('span', '', brief)); if (week) d.append(el('span', 'week', week)); d.append(m); q.append(d);
   }
 }
 // La réponse en cours : son fil, puis les demandes d'accord sans réponse, toujours en bas.
