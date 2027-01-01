@@ -51,7 +51,7 @@ const A = require('../src/agent');
 const { activate } = require('../src/extension');
 
 async function chat(changes, fail = []) {
-  const calls = [];
+  const calls = [], balances = [];
   Object.assign(settings, {
     'claude.enabled': true, 'antigravity.enabled': true, 'ollama.enabled': true, 'ollama.prices': {},
     cost: undefined, profiles: undefined,
@@ -71,6 +71,8 @@ async function chat(changes, fail = []) {
     antigravityUsage: async () => { calls.push('quota agy'); },
     listAntigravityModels: async () => ['gemini-4-neon-high', 'claude-opus-5-5-high'],
     listOllamaModels: async () => ['petit:1'],
+    ollamaSees: async (model) => model === 'voit:1',
+    ollamaBalance: async (key) => { balances.push(key); return { included: { session: { remaining_percent: 95.5 }, weekly: { remaining_percent: 90 } }, purchased: { balance_usd: 0 } }; },
   });
   const state = () => { const d = { 'aiguilleur.accueil': true }; return { get: (k) => d[k], update: async (k, v) => { d[k] = v; } }; };
   // Aucun agent réel : chacun est remplacé, sauf celui que le test fournit.
@@ -78,8 +80,19 @@ async function chat(changes, fail = []) {
   await activate({ subscriptions: [], globalState: state(), workspaceState: state(), globalStorageUri: { fsPath: fs.mkdtempSync(path.join(os.tmpdir(), 'aiguilleur-')) }, extensionUri: '/ext', secrets: { get: async () => 'clé' } });
   const posted = [];
   provider.view = { webview: { postMessage: (m) => posted.push(m) } };
-  return { calls, asked, posted, ask: (forced) => provider.onMessage({ type: 'ask', text: 'question', forced }) };
+  return { calls, balances, asked, posted, ask: (forced) => provider.onMessage({ type: 'ask', text: 'question', forced }) };
 }
+
+test('le quota d’Ollama est lu sur le compte avec la clé, et pas du tout si Ollama est désactivé', async () => {
+  const c = await chat({});
+  await provider.refresh();
+  assert.deepEqual(c.balances, ['clé']);
+  const s = c.posted.filter((m) => m.type === 'quota').at(-1).status.ollama;
+  assert.deepEqual([s.periods.session.remaining, s.periods.week.remaining], [0.955, 0.9]);
+  const off = await chat({ 'ollama.enabled': false });
+  await provider.refresh();
+  assert.deepEqual(off.balances, []);
+});
 
 test('Ollama désactivé : ni réponse, ni modèle de décision', async () => {
   const c = await chat({ 'ollama.enabled': false, 'order.moyenne': ['ollama', 'claude'] });
@@ -486,6 +499,45 @@ test('une pièce déposée part avec la question ; après un échec, elle revien
   await c.ask();
   assert.match(sent, /contenu-joint/);
   assert.equal(c.posted.filter((m) => m.type === 'pending').at(-1).files.length, 0);
+});
+
+test('une image jointe part vers un modèle d’Ollama qui voit ; sinon vers l’IA suivante', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-img-'));
+  fs.writeFileSync(path.join(dir, 'x.png'), 'abc');
+  const drop = () => provider.onMessage({ type: 'drop-uris', uris: [require('url').pathToFileURL(path.join(dir, 'x.png')).href] });
+  for (const [model, calls] of [['voit:1', ['ollama']], ['aveugle:1', ['codex']]]) {
+    const c = await chat({ 'order.difficile': [`ollama:${model}`, 'codex'] });
+    let media;
+    const spy = (fn) => async (args) => { media = args.media; return fn(args); };
+    P.askOllama = spy(P.askOllama);
+    A.askCodexAgent = spy(A.askCodexAgent);
+    await drop();
+    await c.ask();
+    assert.deepEqual(c.calls.filter((x) => ['ollama', 'codex', 'claude'].includes(x)), calls);
+    assert.deepEqual(media.map((m) => [m.mime, m.data]), [['image/png', Buffer.from('abc').toString('base64')]]);
+  }
+});
+
+test('Clef reçoit le nom et le contenu des pièces ; un autre service, le type et la taille seulement', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aig-juge-'));
+  fs.writeFileSync(path.join(dir, 'note.txt'), 'contenu-joint');
+  const drop = () => provider.onMessage({ type: 'drop-uris', uris: [require('url').pathToFileURL(path.join(dir, 'note.txt')).href] });
+  const c = await chat({});
+  let seen;
+  P.decideTier = async (q) => { seen = q; return { tier: 'simple', reasons: ['jugée'], usage: { input: 1, output: 0 } }; };
+  await drop();
+  await c.ask();
+  assert.deepEqual(seen.attachments, [{ type: 'txt', size: '13 characters', pages: undefined, name: 'note.txt', content: 'contenu-joint' }]);
+  const orig = global.fetch;
+  let body;
+  global.fetch = async (_, init) => { body = init.body; return { ok: true, json: async () => ({ choices: [{ message: { content: 'simple' } }] }) }; };
+  try {
+    const other = await chat({ 'decision.mode': 'adresse', 'decision.url': 'https://api.exemple.com/v1', 'decision.customModel': 'juge' });
+    await drop();
+    await other.ask();
+    assert.match(body, /13 characters/);
+    assert.doesNotMatch(body, /contenu-joint|note\.txt/);
+  } finally { global.fetch = orig; Object.assign(settings, { 'decision.url': undefined, 'decision.customModel': undefined }); }
 });
 
 test('dans un dossier approuvé, chaque IA passe par son agent, et la demande la nomme', async () => {

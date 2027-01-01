@@ -121,7 +121,7 @@ L'extension juge d'abord la difficulté de ta demande :
 | Moyenne | tenir des fichiers à jour ; clôture de session (`wrapup`), commit, push et publication de dépôt ; coder sans toucher aux données ; expliquer ou comparer |
 | Difficile | concevoir un projet ; toucher aux données ; panne inexpliquée ; sécurité, connexion, paiement, déploiement serveur |
 
-Ce jugement vient de **Clef**, un petit modèle hébergé chez Ollama, dont le seul rôle est de trier. S'il ne répond pas en 5 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Le modèle se choisit dans le réglage `aiguilleur.decision.model` (`clef-2` par défaut, ou `clef`).
+Ce jugement vient de **Clef**, un petit modèle hébergé chez Ollama, dont le seul rôle est de trier. S'il ne répond pas en 20 secondes, ou sans clé Ollama, des règles locales (`src/router.js`) prennent le relais. Le modèle se choisit dans le réglage `aiguilleur.decision.model` (`clef-2` par défaut, ou `clef`).
 
 **Prendre un autre modèle pour trier** : dans la palette de commandes, lance « Aiguilleur : Choisir le modèle de décision ». Tu peux prendre un modèle de Mistral, OpenRouter, OpenAI, Google Gemini ou Groq, un modèle installé sur ton ordinateur (Ollama, LM Studio), ou écrire une autre adresse, si le service accepte le format d'OpenAI. L'assistant demande la clé, propose les modèles, puis essaie ton choix sur trois demandes avant de l'enregistrer. Chaque demande en mode Auto coûte alors un petit appel à ce service. Le même menu permet de revenir à Clef, ou de n'utiliser que les règles.
 
@@ -139,7 +139,7 @@ Ensuite, elle essaie les IA dans l'ordre prévu pour cette difficulté. « Effor
 
 Un service qui a atteint sa limite est écarté jusqu'à sa remise à zéro (une heure si la date est inconnue). Sous 10 % restants, il passe en dernier.
 
-**Répartition** : en tâche simple ou moyenne, parmi les IA dont le quota est **lu**, celle à qui il reste le plus passe devant. Une IA au quota estimé (Ollama) ou inconnu garde sa place. En tâche difficile, ton ordre est suivi tel quel.
+**Répartition** : en tâche simple ou moyenne, parmi les IA dont le quota est **lu**, celle à qui il reste le plus passe devant. Une IA au quota inconnu, ou seulement estimé, garde sa place. En tâche difficile, ton ordre est suivi tel quel.
 
 ### Changer l'ordre
 
@@ -220,7 +220,18 @@ L'agent principal peut confier une mission à un **sous-agent** : une autre IA, 
 - Bouton trombone, clic droit « Aiguilleur : Joindre au chat » dans l'explorateur, ou glisser-déposer **en tenant Maj** (sans Maj, VSCodium ouvre le fichier).
 - 10 pièces au plus. Image : 5 Mo ; PDF et autres : 20 Mo.
 - Un texte jusqu'à 50 000 caractères va à tous les services.
-- Image, PDF, fichier non textuel ou texte plus long : Claude Code seulement, pour toute la suite de la conversation. Un fichier non textuel demande l'agent, qui peut devoir lancer une commande pour le lire.
+- Les autres pièces vont à la première IA de ton ordre qui sait les lire, et Claude Code prend le relais si aucune ne le peut :
+
+| | Image | PDF | Autre fichier, ou texte plus long |
+|---|---|---|---|
+| Claude Code | oui | oui | oui, avec l'agent |
+| Antigravity | oui, dans un dossier approuvé | oui, dans un dossier approuvé | non |
+| Codex | oui | non | non |
+| Ollama Cloud | PNG et JPEG, si le modèle voit les images | non | non |
+
+- Cette règle vaut pour toute la suite de la conversation : une question qui suit un PDF va aussi à une IA qui lit les PDF.
+- En mode Auto, Clef juge la difficulté en voyant la pièce. Pour lire le texte d'un PDF, il faut `pdftotext` (paquet `poppler`) sur l'ordinateur ; sans lui, Clef n'a que son nom, son type et sa taille. Les documents Word sont lus sur macOS seulement.
+- Une image ou un PDF peut donc partir chez Google, OpenAI ou Ollama. Pour un document sensible, choisis l'IA à la main.
 
 ## Dictée vocale
 
@@ -237,7 +248,7 @@ Un clic sur le micro pour parler, un autre pour finir, Échap pour annuler. Le t
 - **Antigravity :** lus avec `agy usage --json` (version 1.5.22 ou plus récente).
 - **Claude Code :** connus après sa première réponse, qui les transmet. La période la plus entamée est affichée.
 - **Codex :** lus avec `codex app-server`, à l'ouverture et après chaque réponse.
-- **Ollama :** tokens comptés ici seulement. La jauge compare leur coût à `aiguilleur.ollama.monthlyBudgetUsd` (les crédits du forfait, pas son prix : 60 $ pour Pro à 20 $), remis à zéro au jour `aiguilleur.ollama.resetDay`. Elle utilise `aiguilleur.ollama.prices` (tarifs de décembre 2026, heures pleines) : complète-le si tu changes de modèle, sinon pas de jauge. L'usage fait ailleurs n'est pas vu.
+- **Ollama :** lu sur ton compte avec ta clé (`/api/balance`), à l'ouverture et après chaque réponse ; l'usage fait ailleurs est donc compté. Session et semaine pour les anciens forfaits, crédits du mois pour les nouveaux. Si la lecture n'a jamais réussi, la jauge est une estimation (l'infobulle le dit) : le coût des tokens passés par Aiguilleur, selon `aiguilleur.ollama.prices`, `monthlyBudgetUsd` et `resetDay`. Quand le juge (Clef) tourne sur Ollama, les derniers 5 % du forfait sont réservés à ses jugements : en dessous, Ollama ne reçoit plus de réponses, sauf s'il ne reste aucune autre IA.
 
 ## Confidentialité
 
@@ -247,7 +258,7 @@ Un clic sur le micro pour parler, un autre pour finir, Échap pour annuler. Le t
 - Ta voix reste sur ton ordinateur : elle est transcrite sur place et le son n'est jamais enregistré sur le disque. Le texte dicté, une fois envoyé, suit le même chemin qu'un texte écrit.
 - La clé Ollama n'entre pas dans l'environnement de l'agent : un relais local l'ajoute aux requêtes.
 - La conversation, code joint compris, est envoyée au service choisi. Après une bascule, le suivant la reçoit aussi.
-- En mode Auto, le texte de chaque question passe aussi par le modèle de décision, donc par Ollama ou par le service que tu as choisi, même si une autre IA répond. Avec un modèle installé sur ton ordinateur, ce tri n'envoie rien. La clé de chaque service reste dans le stockage sécurisé de l'éditeur et ne part que vers son adresse. Le code joint n'est pas envoyé pour cette étape, sauf si tu le colles dans la question. Avec un message de moins de 200 caractères, les 800 derniers caractères de la réponse précédente partent aussi, pour que le juge voie ce à quoi tu réponds ; ils peuvent reprendre des données lues dans tes fichiers.
+- En mode Auto, le texte de chaque question passe aussi par le modèle de décision, donc par Ollama ou par le service que tu as choisi, même si une autre IA répond. Avec un modèle installé sur ton ordinateur, ce tri n'envoie rien. La clé de chaque service reste dans le stockage sécurisé de l'éditeur et ne part que vers son adresse. **Les pièces jointes partent aussi vers Clef (Ollama)** : nom, type, taille et contenu (20 000 caractères au plus, 4 images, la première page d'un PDF scanné). Un autre service de décision n'en reçoit que le type et la taille. Si tu choisis l'IA à la main, rien ne passe par le modèle de décision. Avec un message de moins de 200 caractères, les 800 derniers caractères de la réponse précédente partent aussi, pour que le juge voie ce à quoi tu réponds ; ils peuvent reprendre des données lues dans tes fichiers.
 - Sans dossier approuvé, aucune IA n'agit : Claude sans outils, Antigravity en mode plan dans un dossier vide, Codex avec tout refusé.
 
 ## Fabriquer le fichier soi-même

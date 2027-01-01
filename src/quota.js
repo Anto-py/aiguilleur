@@ -87,6 +87,30 @@ class Quota {
     return true;
   }
 
+  // Réponse de « /api/balance » : session et semaine (anciens forfaits), ou crédits du mois en dollars.
+  fromOllama(doc) {
+    const i = doc?.included, w = {};
+    const add = (name, remaining, at) => {
+      if (!Number.isFinite(remaining)) return;
+      const t = Date.parse(at);
+      w[name] = { remaining: Math.min(1, Math.max(0, remaining)), reset: Number.isNaN(t) ? undefined : t };
+    };
+    add('5h', i?.session?.remaining_percent / 100, i?.session?.resets_at);
+    add('weekly', i?.weekly?.remaining_percent / 100, i?.weekly?.resets_at);
+    if (i?.allowance_usd > 0) add('credits', i.balance_usd / i.allowance_usd, i.period?.until);
+    if (!Object.keys(w).length) return false;
+    const s = this.s('ollama');
+    s.windows = w;
+    // Des crédits achetés prennent le relais du forfait épuisé.
+    const empty = Object.values(w).filter((x) => x.remaining <= 0);
+    if (empty.length && !(doc.purchased?.balance_usd > 0)) {
+      this.block('ollama', Math.max(...empty.map((x) => x.reset || 0)));
+      s.spent = true;
+    } else if (s.spent) { delete s.blockedUntil; delete s.spent; } // un refus du service, lui, garde son délai
+    this.save();
+    return true;
+  }
+
   static periodStart(day, now = new Date()) {
     const at = (y, m) => new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
     const cur = at(now.getFullYear(), now.getMonth());
@@ -142,7 +166,10 @@ class Quota {
       out[p] = o;
     }
     const sp = this.ollamaSpend(cfg.prices, cfg.resetDay);
-    Object.assign(out.ollama, { tokens: sp.total, estimated: true });
+    out.ollama.tokens = sp.total;
+    // Une fois le vrai quota lu, l'estimation ne le remplace plus, même si la dernière lecture a vieilli.
+    if (this.s('ollama').windows) return out;
+    out.ollama.estimated = true;
     if (sp.complete && cfg.budget > 0) Object.assign(out.ollama, { usd: sp.usd, remaining: Math.max(0, 1 - sp.usd / cfg.budget) });
     return out;
   }

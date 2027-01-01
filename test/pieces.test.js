@@ -28,6 +28,17 @@ test('une image et un PDF sont copiés, puis relus à l’envoi', () => {
   assert.equal(media[0].data, Buffer.from('abc').toString('base64'));
 });
 
+test('qui lit quoi, d’après les essais', () => {
+  const [png, gif, pdf, other] = [{ mime: 'image/png' }, { mime: 'image/gif' }, { mime: 'application/pdf' }, { kind: 'other' }];
+  const row = (provider, options) => [png, gif, pdf, other].map((p) => F.reads(provider, p, options));
+  assert.deepEqual(row('claude'), [true, true, true, true]);
+  assert.deepEqual(row('antigravity', { agent: true }), [true, true, true, false]);
+  assert.deepEqual(row('antigravity'), [false, false, false, false]);
+  assert.deepEqual(row('codex'), [true, true, false, false]);
+  assert.deepEqual(row('ollama', { sees: true }), [true, false, false, false]);
+  assert.deepEqual(row('ollama', { sees: false }), [false, false, false, false]);
+});
+
 test('un fichier non textuel ou un texte trop long est confié à l’agent', () => {
   const dir = tmp();
   for (const data of [Buffer.from('a\0b'), Buffer.from('é'.repeat(F.LIMITS.textChars + 1))]) {

@@ -10,48 +10,7 @@ let busy = false, live;
 const subs = new Map(); // les sous-agents de la question en cours
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-
-// Rendu Markdown sans innerHTML : le texte des modèles ne peut pas injecter de HTML.
-function inline(parent, s) {
-  const re = /`([^`]+)`|\*\*(.+?)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
-  let i = 0, m;
-  while ((m = re.exec(s))) {
-    parent.append(s.slice(i, m.index));
-    if (m[1]) parent.append(el('code', '', m[1]));
-    else if (m[2]) parent.append(el('strong', '', m[2]));
-    else { const a = el('a', '', m[3]); a.href = m[4]; a.title = m[4]; parent.append(a); }
-    i = re.lastIndex;
-  }
-  parent.append(s.slice(i));
-}
-function markdown(src) {
-  const root = document.createDocumentFragment();
-  const lines = src.split('\n');
-  let list, para = [];
-  const flush = () => { if (para.length) { const p = el('p'); para.forEach((l, i) => { if (i) p.append(el('br')); inline(p, l); }); root.append(p); para = []; } };
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]; let m;
-    if ((m = l.match(/^\s*(`{3,})/))) {
-      flush(); list = null;
-      const fence = m[1], body = [];
-      while (++i < lines.length && lines[i].trim() !== fence) body.push(lines[i]);
-      const box = el('div', 'code'), pre = el('pre'), b = el('button', 'ghost', 'Copier'), text = body.join('\n');
-      b.type = 'button';
-      // Lu au clic : le bloc a pu s'allonger depuis.
-      b.onclick = () => { tell({ type: 'copy', text: pre.textContent }); b.textContent = 'Copié'; setTimeout(() => { b.textContent = 'Copier'; }, 1500); };
-      pre.append(el('code', '', text)); box.append(pre, b); root.append(box);
-    } else if ((m = l.match(/^#{1,6}\s+(.*)/))) { flush(); list = null; const h = el('h4'); inline(h, m[1]); root.append(h); }
-    else if ((m = l.match(/^\s*([-*]|\d+[.)])\s+(.*)/))) {
-      flush();
-      const tag = /\d/.test(m[1]) ? 'OL' : 'UL';
-      if (!list || list.tagName !== tag) { list = el(tag); if (tag === 'OL') list.start = parseInt(m[1], 10); root.append(list); }
-      const li = el('li'); inline(li, m[2]); list.append(li);
-    } else if (!l.trim()) flush();
-    else { list = null; para.push(l); }
-  }
-  flush();
-  return root;
-}
+const renderMarkdown = (src) => Markdown.render(src, document);
 
 // Met à jour ce qui est affiché sans le remplacer : redessiner effacerait la sélection, et on ne pourrait plus copier.
 function morph(old, next) {
@@ -112,7 +71,7 @@ function write(flow, text) {
   const said = block(flow, 'said');
   said.raw = (said.raw || '') + text; flow.dirty.add(said);
 }
-function drawText(flow) { for (const said of flow.dirty) morph(said, markdown(said.raw)); flow.dirty.clear(); }
+function drawText(flow) { for (const said of flow.dirty) morph(said, renderMarkdown(said.raw)); flow.dirty.clear(); }
 function putSub(flow, s) {
   const id = String(s.id), old = flow.cards.get(id), next = subCard(s, false), card = old || next;
   flow.cards.set(id, card);
@@ -313,8 +272,8 @@ function quota(st, services) {
     let brief = pct !== null ? `${pct} %` : '?', label = pct !== null ? `${pct} % restant` : 'quota inconnu';
     const days = /^(\d+)d$/.exec(s.window || '')?.[1];
     if (days && !s.periods) label += ` sur ${days} jours`;
-    if (p === 'ollama' && pct !== null) label += ' (estimation : seul l’usage passé par l’Aiguilleur compte)';
-    if (p === 'ollama' && pct === null && s.tokens) { brief = short(s.tokens); label = `${brief} jetons consommés`; }
+    if (s.estimated && pct !== null) label += ' (estimation : seul l’usage passé par l’Aiguilleur compte)';
+    if (s.estimated && pct === null && s.tokens) { brief = short(s.tokens); label = `${brief} jetons consommés`; }
     const periods = Object.keys(PERIODS).filter((k) => s.periods?.[k]);
     const left = (k) => `${Math.round(s.periods[k].remaining * 100)} %`;
     if (periods.length) label = periods.map((k) => `${PERIODS[k]} : ${left(k)} restant${s.periods[k].renewed ? ', remise à zéro depuis la dernière lecture' : s.periods[k].reset ? `, remise à zéro ${when(s.periods[k].reset)}` : ''}`).join('\n');
@@ -341,6 +300,18 @@ function start(intro) {
   live = { box, flow, asks };
   for (const s of subs.values()) putSub(flow, s);
 }
+// Délégation pour le bouton « Copier » des blocs de code (créés dans media/markdown.js).
+log.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-copy]');
+  if (!b) return;
+  const pre = b.parentElement && b.parentElement.querySelector('pre');
+  if (!pre) return;
+  tell({ type: 'copy', text: pre.textContent });
+  b.textContent = 'Copié';
+  // Lu au clic : le bloc a pu s'allonger depuis.
+  setTimeout(() => { b.textContent = 'Copier'; }, 1500);
+});
+
 const ICONS = { edit: '✎', execute: '$', delete: '✕', move: '→', read: '○', search: '○', fetch: '↗' };
 const ASK = { execute: 'lancer une commande', edit: 'modifier un fichier', delete: 'supprimer', move: 'déplacer', fetch: 'aller sur le web', network: 'se connecter à un site', read: 'lire' };
 function permission(m) {

@@ -122,7 +122,7 @@ class Chat {
 <button type="button" id="mic" class="ghost icon" title="Dicter" aria-label="Dicter" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="1.8" width="4" height="7.4" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.2"/></svg></button>
 <button id="send" type="submit" class="icon" title="Envoyer" aria-label="Envoyer">↑</button></div>
 <div id="foot"><div id="agent" aria-live="polite"></div><button type="button" id="context" disabled></button></div></form>
-<script nonce="${nonce}" src="${uri('chat.js')}"></script></body></html>`;
+<script nonce="${nonce}" src="${uri('markdown.js')}"></script><script nonce="${nonce}" src="${uri('chat.js')}"></script></body></html>`;
     view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.post({ type: 'error', text: e.message })));
     view.onDidDispose(() => { this.view = undefined; this.dictation.cancel(); for (const conv of this.conversations.values()) conv.denyAll(); });
     view.onDidChangeVisibility(() => { if (view.visible) this.look(); else this.dictation.stop(); this.badge(); });
@@ -166,6 +166,9 @@ class Chat {
   }
   async readQuotas() {
     const c = cfg();
+    if (c.enabled.ollama) {
+      try { this.quota.fromOllama(await P.ollamaBalance(await this.ctx.secrets.get(KEY))); } catch { /* sans clé ou injoignable : la dernière lecture reste */ }
+    }
     if (c.enabled.antigravity) {
       try { await this.prepare(); this.quota.fromAntigravity(await P.antigravityUsage(c.agyPath, this.cwd)); } catch { /* agy absent ou trop ancien */ }
     }
@@ -394,7 +397,7 @@ async function activate(ctx) {
   reg('aiguilleur.configure', configureAgents);
   reg('aiguilleur.setKey', async () => {
     const k = await vscode.window.showInputBox({ title: 'Clé Ollama', prompt: 'À créer sur ollama.com/settings/keys. Elle reste dans le stockage sécurisé de l’éditeur.', password: true, ignoreFocusOut: true });
-    if (k?.trim()) { await ctx.secrets.store(KEY, k.trim()); chat.quota.unblock('ollama'); vscode.window.showInformationMessage('Clé Ollama enregistrée.'); }
+    if (k?.trim()) { await ctx.secrets.store(KEY, k.trim()); chat.quota.unblock('ollama'); chat.refresh(); vscode.window.showInformationMessage('Clé Ollama enregistrée.'); }
   });
   reg('aiguilleur.clearKey', async () => { await ctx.secrets.delete(KEY); vscode.window.showInformationMessage('Clé Ollama supprimée.'); });
   reg('aiguilleur.configureDecision', () => J.configure({ vscode, secrets: ctx.secrets }));

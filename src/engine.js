@@ -22,7 +22,7 @@ const stops = (o, step) => o.provider === step.provider
 
 // ask(step, onText) appelle le service ; emit(event) informe l'interface.
 // forced : l'IA choisie à la main ; model : son modèle, s'il l'est aussi.
-async function answer({ messages, text, attachedChars, previousTier, forced, model, minTier, resume, direct, status, reserve, order, enabled, defaults, ask, decide, onLimit, emit }) {
+async function answer({ messages, text, attachedChars, previousTier, forced, model, minTier, resume, direct, status, reserve, order, enabled, defaults, judgeOllama, ask, decide, onLimit, emit, reads = async (step) => step.provider === 'claude' }) {
   let { tier, reasons } = classify(text, { attachedChars, previousTier });
   const reply = !!previousTier && isReply(text);
   // Reprise après interruption : même niveau, et une autre IA que celle qui s'est arrêtée.
@@ -35,7 +35,7 @@ async function answer({ messages, text, attachedChars, previousTier, forced, mod
   if (minTier) { tier = stronger(minTier); reasons = ['relance demandée']; }
   // Des sous-agents demandés : il faut une IA capable de les diriger, et au moins un modèle moyen.
   if (direct && !forced && tier === 'simple') { tier = 'moyenne'; reasons = [...reasons, 'sous-agents demandés']; }
-  const prefs = { order, enabled, defaults };
+  const prefs = { order, enabled, defaults, judgeOllama };
   let steps, notes = [];
   if (forced && (!USABLE.includes(forced) || enabled?.[forced] === false)) throw new Error(`${NAMES[forced] || forced} n'est pas activé.`);
   if (forced) {
@@ -58,18 +58,26 @@ async function answer({ messages, text, attachedChars, previousTier, forced, mod
     }
   }
   const kept = trim(messages);
-  // Une image, un PDF ou un fichier non textuel, dans la question ou l'historique renvoyé, demande Claude.
-  const vision = messages[messages.length - 1].media?.length ? 'question' : kept.some((m) => m.media?.length) ? 'history' : undefined;
-  if (vision && forced && forced !== 'claude') {
-    if (vision === 'question') throw new Error('Cette pièce jointe n’est lue que par Claude Code : choisis « Auto » ou « Claude Code », ou retire-la.');
-    notes = [`${NAMES[forced]} ne voit pas les images, PDF et fichiers non textuels envoyés plus tôt.`];
-  } else if (vision === 'history' && without === 'claude') {
-    notes = [...notes, 'L’IA qui reprend ne voit pas les images, PDF et fichiers non textuels envoyés plus tôt.'];
-  } else if (vision && !forced) {
-    if (enabled?.claude === false) throw new Error('Cette pièce jointe n’est lue que par Claude Code, qui est désactivé.');
-    const claude = steps.filter((s) => s.provider === 'claude');
-    steps = claude.length ? claude : [{ model: undefined, ...candidates(tier, prefs).find((c) => c.provider === 'claude'), provider: 'claude', size: 'large' }];
-    reasons = [...reasons, 'pièce jointe pour Claude'];
+  // Une image, un PDF ou un fichier non textuel, dans la question ou l'historique renvoyé : seules répondent les IA qui lisent tout.
+  const pieces = kept.flatMap((m) => m.media || []);
+  const readsAll = async (step, list) => (await Promise.all(list.map((p) => reads(step, p)))).every(Boolean);
+  if (pieces.length && forced) {
+    if (!await readsAll(steps[0], messages[messages.length - 1].media || [])) throw new Error(`${NAMES[forced]} ne lit pas cette pièce jointe${forced === 'ollama' ? ' avec ce modèle' : ''} : choisis « Auto » ou « Claude Code », ou retire-la.`);
+    if (!await readsAll(steps[0], pieces)) notes = [`${NAMES[forced]} ne voit pas toutes les pièces jointes envoyées plus tôt.`];
+  } else if (pieces.length) {
+    const able = [];
+    for (const s of steps) if (await readsAll(s, pieces)) able.push(s);
+    if (able.length) {
+      if (able[0] !== steps[0]) reasons = [...reasons, `pièce jointe que ${NAMES[steps[0].provider]} ne lit pas`];
+      steps = able;
+    } else if (without === 'claude') {
+      notes = [...notes, 'L’IA qui reprend ne voit pas toutes les pièces jointes envoyées plus tôt.'];
+    } else {
+      // Claude lit tout : il répond même s'il n'est pas prévu à ce niveau.
+      if (enabled?.claude === false) throw new Error('Aucune IA disponible ne lit cette pièce jointe, et Claude Code, qui les lit toutes, est désactivé.');
+      steps = [{ model: undefined, ...candidates(tier, prefs).find((c) => c.provider === 'claude'), provider: 'claude', size: 'large' }];
+      reasons = [...reasons, 'pièce jointe pour Claude'];
+    }
   }
   const preferred = candidates(tier, prefs)[0];
   if (!steps.length) throw new Error(preferred

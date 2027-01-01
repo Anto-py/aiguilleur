@@ -145,6 +145,50 @@ test('Ollama : une période neuve affiche un forfait plein, pas un quota inconnu
   assert.equal(new Quota(store()).status({ ...cfg, budget: 0 }).ollama.remaining, undefined);
 });
 
+const balance = (session, weekly, purchased = 0, at = new Date(Date.now() + HOUR).toISOString()) => ({
+  included: { session: { remaining_percent: session, resets_at: at }, weekly: { remaining_percent: weekly, resets_at: at } }, purchased: { balance_usd: purchased } });
+
+test('Ollama : le quota lu remplace l’estimation, session et semaine à part', () => {
+  const q = new Quota(store());
+  q.addOllama('petit', { input: 1e6, output: 1e6 }, 1);
+  assert.equal(q.status(cfg).ollama.estimated, true);
+  assert.equal(q.fromOllama(balance(95.5, 90)), true);
+  const s = q.status(cfg).ollama;
+  assert.deepEqual([s.periods.session.remaining, s.periods.week.remaining], [0.955, 0.9]);
+  assert.deepEqual([s.remaining, s.estimated, s.usd], [0.9, undefined, undefined]);
+});
+
+test('Ollama : les crédits du mois se lisent en part du forfait', () => {
+  const q = new Quota(store()), until = new Date(Date.now() + 24 * HOUR).toISOString();
+  q.fromOllama({ included: { balance_usd: 45, allowance_usd: 60, period: { until } }, purchased: { balance_usd: 0 } });
+  const s = q.status(cfg).ollama;
+  assert.deepEqual([s.remaining, s.reset, s.periods], [0.75, Date.parse(until), undefined]);
+});
+
+test('Ollama : une réponse sans forfait ou illisible ne touche à rien', () => {
+  const q = new Quota(store());
+  for (const doc of [undefined, {}, { included: { balance_usd: 0, allowance_usd: 0 } }, { included: { session: {} } }]) assert.equal(q.fromOllama(doc), false);
+  assert.equal(q.status(cfg).ollama.estimated, true);
+});
+
+test('Ollama : épuisé, il est bloqué, sauf crédits achetés ; un refus du service garde son délai', () => {
+  const q = new Quota(store());
+  q.fromOllama(balance(0, 50));
+  assert.equal(q.status(cfg).ollama.blocked, true);
+  q.fromOllama(balance(0, 50, 5));
+  assert.equal(q.status(cfg).ollama.blocked, false);
+  q.block('ollama');
+  q.fromOllama(balance(80, 50));
+  assert.equal(q.status(cfg).ollama.blocked, true);
+});
+
+test('Ollama : une lecture ancienne ne fait pas revenir l’estimation', () => {
+  const q = new Quota(store());
+  q.fromOllama(balance(50, 50, 0, new Date(Date.now() - HOUR).toISOString()));
+  const s = q.status(cfg).ollama;
+  assert.deepEqual([s.estimated, s.remaining, s.periods.week.remaining], [undefined, undefined, 1]);
+});
+
 test('la session et la semaine sont données à part, quel que soit leur nom chez le service', () => {
   const later = Math.floor(Date.now() / 1000) + 3600, iso = new Date(later * 1000).toISOString();
   const q = new Quota(store());

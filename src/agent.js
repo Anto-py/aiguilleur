@@ -102,6 +102,8 @@ const nearest = (wanted, available) => EFFORTS.slice(0, EFFORTS.indexOf(wanted) 
 const toBlock = (m) => (m.mime === 'application/pdf'
   ? { type: 'resource', resource: { uri: pathToFileURL(m.path).href, mimeType: m.mime, blob: m.data } }
   : { type: 'image', mimeType: m.mime, data: m.data });
+// Une session reprise a déjà reçu les pièces des anciens messages.
+const enclosures = ({ media = [], resume }, resumed) => (resumed ? resume.media || [] : media).map(toBlock);
 
 const modelOption = (config) => config?.find((o) => o.category === 'model');
 const effortOption = (config) => config?.find((o) => o.category === 'thought_level' || o.id === 'reasoning_effort');
@@ -345,7 +347,7 @@ function executableOf(cmd) {
 }
 
 async function askClaudeAgent(options) {
-  const { model, cmd, root, level, effort, media = [], extraDirs = [], onNote = () => {}, adapter, env = {}, sandboxed = false } = options;
+  const { model, cmd, root, level, effort, extraDirs = [], onNote = () => {}, adapter, env = {}, sandboxed = false } = options;
   const effective = guard(level, root, onNote);
   const claudeOptions = { ...sessionOptions(root, level, sandboxed, options.cacheDir), ...(extraDirs.length ? { additionalDirectories: extraDirs } : {}) };
   const node = command();
@@ -374,7 +376,7 @@ async function askClaudeAgent(options) {
       // Revenir à « default » demande davantage : ce n'est pas un danger.
       return { model: used, modes: [mode, 'default'] };
     },
-    prompt: (text, resumed) => [{ type: 'text', text }, ...(resumed ? options.resume.media || [] : media).map(toBlock)],
+    prompt: (text, resumed) => [{ type: 'text', text }, ...enclosures(options, resumed)],
   }, { ...options, level: effective });
 }
 
@@ -417,7 +419,7 @@ async function askAntigravityAgent(options) {
       await session.call('session/set_mode', { sessionId: session.sessionId, modeId: mode });
       return { model: used, modes: [mode, 'default'] };
     },
-    prompt: (text, resumed) => [{ type: 'text', text: opening(() => preamble(root), options, text, resumed) }],
+    prompt: (text, resumed) => [{ type: 'text', text: opening(() => preamble(root), options, text, resumed) }, ...enclosures(options, resumed)],
   }, { ...options, level: effective });
 }
 
@@ -499,7 +501,7 @@ async function askCodexAgent(options) {
       await session.call('session/set_mode', { sessionId: session.sessionId, modeId: mode });
       return { model: used, modes: [mode] };
     },
-    prompt: (text, resumed) => [{ type: 'text', text: opening(() => system || preamble(root), options, text, resumed) }],
+    prompt: (text, resumed) => [{ type: 'text', text: opening(() => system || preamble(root), options, text, resumed) }, ...enclosures(options, resumed)],
   }, { ...options, level: effective });
 }
 

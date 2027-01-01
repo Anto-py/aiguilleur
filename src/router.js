@@ -101,6 +101,10 @@ function classify(text, opts = {}) {
   return { tier: TIERS[level], reasons };
 }
 
+// Part d'abonnement Ollama réservée au modèle de décision : sous ce plancher (mesuré, jamais estimé),
+// les réponses n'y puisent plus. Le juge, lui, continue : c'est pour lui que la réserve existe.
+const JUDGE_FLOOR = 0.05;
+
 // Ce que les réglages autorisent pour ce niveau, dans l'ordre voulu.
 // defaults : { [service]: modèle } pour les entrées sans modèle.
 function candidates(tier, { order, enabled = {}, defaults = {} } = {}) {
@@ -133,11 +137,18 @@ function plan(tier, status = {}, reserve = 0.1, prefs) {
   const blocked = (r) => !!(shared(r).blocked || own(r).blocked);
   const known = (r) => [shared(r).remaining, own(r).remaining].filter((x) => x !== undefined);
   const low = (r) => known(r).some((x) => x < reserve);
-  const open = all.filter((r) => !blocked(r));
+  // Sous le plancher, Ollama est retiré des réponses — sauf s'il ne reste rien d'autre.
+  const floored = (r) => !!prefs?.judgeOllama && r.provider === 'ollama' && !st(r).estimated
+    && known(r).length > 0 && Math.min(...known(r)) <= JUDGE_FLOOR;
+  const openable = all.filter((r) => !blocked(r));
+  let open = openable.filter((r) => !floored(r));
+  const heldBack = open.length !== openable.length;
+  if (!open.length) open = openable;
   const left = (r) => (st(r).estimated || !known(r).length ? undefined : Math.min(...known(r)));
   const able = open.filter((r) => !low(r));
   const steps = [...(tier === 'difficile' ? able : balance(able, left)), ...open.filter(low)];
   const notes = [];
+  if (heldBack && open !== openable) notes.push('Ollama : les derniers 5 % sont réservés au modèle de décision');
   if (steps[0] !== all[0]) {
     notes.push(blocked(all[0]) ? `${label(all[0])} : limite atteinte`
       : low(all[0]) ? `${label(all[0])} : quota presque épuisé`

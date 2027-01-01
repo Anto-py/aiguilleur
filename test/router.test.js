@@ -152,3 +152,37 @@ test('wrapup, commit, push et publication sont classés moyenne, même après du
   assert.equal(classify('Pourquoi mon push échoue ?').tier, 'difficile');
   assert.equal(classify('Déploie le site sur Coolify').tier, 'difficile');
 });
+
+test('juge sur Ollama : sous 5 % mesurés, les réponses n’y puisent plus', () => {
+  const status = { ollama: { remaining: 0.04 }, claude: { remaining: 0.5 } };
+  const order = { simple: ['ollama', 'claude'] };
+  const p = plan('simple', status, 0.1, { order, judgeOllama: true });
+  assert.deepEqual(p.steps.map((s) => s.provider), ['claude']);
+  assert.match(p.notes.join(' '), /réservés au modèle de décision/);
+});
+
+test('juge sur Ollama : sans juge local, Ollama reste jouable sous 5 %', () => {
+  const status = { ollama: { remaining: 0.04 }, claude: { remaining: 0.5 } };
+  const order = { simple: ['ollama', 'claude'] };
+  assert.deepEqual(plan('simple', status, 0.1, { order }).steps.map((s) => s.provider), ['claude', 'ollama']);
+  assert.deepEqual(plan('simple', status, 0.1, { order, judgeOllama: false }).steps.map((s) => s.provider), ['claude', 'ollama']);
+});
+
+test('juge sur Ollama : seule l’IA disponible, elle reste en dernier recours', () => {
+  const status = { ollama: { remaining: 0.04 } };
+  const order = { simple: ['ollama'] };
+  assert.deepEqual(plan('simple', status, 0.1, { order, judgeOllama: true }).steps.map((s) => s.provider), ['ollama']);
+});
+
+test('juge sur Ollama : un quota estimé sous 5 % ne ferme pas la porte', () => {
+  const status = { ollama: { remaining: 0.04, estimated: true }, claude: { remaining: 0.5 } };
+  const order = { simple: ['ollama', 'claude'] };
+  assert.deepEqual(plan('simple', status, 0.1, { order, judgeOllama: true }).steps.map((s) => s.provider), ['claude', 'ollama']);
+});
+
+test('juge sur Ollama : au-dessus de 5 %, seul le comportement habituel s’applique', () => {
+  const status = { ollama: { remaining: 0.08 }, claude: { remaining: 0.5 } };
+  const order = { simple: ['ollama', 'claude'] };
+  // 8 % < réserve de 10 % : dernier recours, mais pas exclu.
+  assert.deepEqual(plan('simple', status, 0.1, { order, judgeOllama: true }).steps.map((s) => s.provider), ['claude', 'ollama']);
+});

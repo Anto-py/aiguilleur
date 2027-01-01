@@ -58,8 +58,18 @@ function describePiece(p) {
   return `Fichier ${p.name} :\n\`\`\`${p.lang}\n${p.code}\n\`\`\``;
 }
 
-// Ce que seul Claude sait ouvrir : tout ce qui n'est pas du texte.
+// Ce qui ne part pas dans le texte de la demande : toutes les IA ne savent pas l'ouvrir.
 const mediaOf = (pieces) => pieces.filter((p) => p.kind !== 'text');
+
+// Ce que chaque IA a lu à l'essai (SPECS.md, « Qui lit quoi »), pas ce qu'elle annonce : Codex dit accepter les PDF et ne les lit pas.
+// agent : Antigravity ne reçoit de pièces qu'en agent ; sees : ce modèle d'Ollama voit-il les images ?
+function reads(provider, piece, { agent, sees } = {}) {
+  if (provider === 'claude') return true;
+  const image = !!piece.mime?.startsWith('image/');
+  if (provider === 'antigravity') return !!agent && (image || piece.mime === 'application/pdf');
+  if (provider === 'codex') return image;
+  return !!sees && ['image/png', 'image/jpeg'].includes(piece.mime);
+}
 
 // Relit les images et PDF, les plus récents d'abord, sans dépasser la taille d'une demande.
 function loadMedia(media) {
@@ -83,4 +93,4 @@ function discard(pieces, dir) {
   }
 }
 
-module.exports = { makePiece, piecesOf, describePiece, mediaOf, loadMedia, discard, newId, LIMITS };
+module.exports = { makePiece, piecesOf, describePiece, mediaOf, reads, loadMedia, discard, newId, LIMITS };

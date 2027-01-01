@@ -5,6 +5,7 @@ const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
 const F = require('./pieces');
+const { preview } = require('./preview');
 const P = require('./providers');
 const A = require('./agent');
 const SDK = require('./sdk');
@@ -290,7 +291,6 @@ class Conversation {
     });
     const texts = F.piecesOf(user).filter((f) => f.kind === 'text');
     const chars = texts.reduce((n, f) => n + f.code.length, 0);
-    const attached = chars ? { lang: texts[0].lang, code: { length: chars } } : undefined;
     try {
       if (this.host.slots.full) this.post({ type: 'slot' });
       this.slot = await this.host.slots.take(abort.signal);
@@ -299,7 +299,7 @@ class Conversation {
       await this.host.prepare();
       const status = this.host.quota.status(c);
       const decide = stopped ? undefined : this.decider(c, status, abort.signal,
-        { text: user.text, attached, previousQuestion: prevUser?.text, previousTier: prev?.tier,
+        { text: user.text, pieces: F.piecesOf(user), previousQuestion: prevUser?.text, previousTier: prev?.tier,
           // Un message court s'appuie souvent sur ce qui précède ; un long se suffit.
           previousAnswer: user.text.length < 200 ? prev?.text : undefined });
       // Les sous-agents de cette question, et ce qu'ils ont modifié.
@@ -311,10 +311,12 @@ class Conversation {
       }
       const r = await answer({ decide,
         messages, text: user.text, attachedChars: chars, previousTier: prev?.tier,
+        judgeOllama: c.decisionMode === 'modele',
         resume: stopped && { tier: stopped.tier, exclude: stopped.provider },
         direct: asked && c.delegation && !!projectRoot(),
         forced: forced || undefined, model: forced && typeof model === 'string' ? model : undefined,
         minTier, status, reserve: c.reserve, order: c.order, enabled: c.enabled, defaults: c.defaults,
+        reads: (step, piece) => this.reads(step, piece, c),
         emit: (e) => { if (e.type === 'start') tier = e.tier; this.post(e); },
         onLimit: (p, at, fam) => this.host.quota.block(p, at ? at * 1000 : undefined, fam),
         ask: (step, msgs, onText) => this.orchestrate(step, msgs, onText, c, abort.signal, { turn, give: tier === 'difficile' || asked }),
@@ -394,15 +396,16 @@ class Conversation {
   settle(turn) { for (const s of turn?.subs || []) if (s.state === 'running' || s.state === 'waiting') Object.assign(s, { state: s.background ? 'launched' : 'stopped', action: undefined, command: undefined }); }
 
   // Qui juge la difficulté, pour une question comme pour une mission.
-  decider(c, status, signal, question) {
+  decider(c, status, signal, { pieces = [], ...question }) {
     if (c.decisionMode === 'adresse') {
-      return async () => J.decideElsewhere({ ...question, url: c.decisionUrl, model: c.decisionCustomModel,
+      // Un autre service ne reçoit ni le nom ni le contenu des pièces.
+      return async () => J.decideElsewhere({ ...question, attachments: (await preview(pieces, { content: false })).attachments, url: c.decisionUrl, model: c.decisionCustomModel,
         key: await this.host.ctx.secrets.get(J.keyName(c.decisionUrl)), signal, timeoutMs: c.decisionTimeoutMs });
     }
     // Clef tourne sur Ollama : désactiver Ollama le coupe aussi.
     if (c.decisionMode !== 'modele' || !c.enabled.ollama || status.ollama.blocked) return undefined;
     return async () => {
-      const d = await P.decideTier({ ...question, model: c.decisionModel, key: await this.host.ctx.secrets.get(KEY), signal, timeoutMs: c.decisionTimeoutMs });
+      const d = await P.decideTier({ ...question, ...await preview(pieces), model: c.decisionModel, key: await this.host.ctx.secrets.get(KEY), signal, timeoutMs: c.decisionTimeoutMs });
       this.host.quota.addOllama(c.decisionModel, d.usage, c.resetDay);
       return d;
     };
@@ -462,7 +465,7 @@ class Conversation {
       const r = await answer({
         decide: this.decider(c, status, signal, { text: mission.objectif }),
         messages: [{ role: 'user', content: D.prompt(mission) }], text: mission.objectif,
-        status, reserve: c.reserve, order: c.order, enabled: c.enabled, defaults: c.defaults,
+        status, reserve: c.reserve, order: c.order, enabled: c.enabled, defaults: c.defaults, judgeOllama: c.decisionMode === 'modele',
         emit: (e) => { if (e.type === 'start') update({ provider: e.provider, model: e.model, tier: e.tier, action: undefined, command: undefined }); },
         onLimit: (p, at, fam) => this.host.quota.block(p, at ? at * 1000 : undefined, fam),
         ask: async (step, msgs, onText) => {
@@ -503,7 +506,7 @@ class Conversation {
     // « turn.messages » n'est pas coupé : « seen » compte tous les messages.
     const missed = known && trim(this.turn.messages.slice(known.seen));
     const resume = known && { id: known.id, messages: missed, delegated: known.delegated,
-      ...(step.provider === 'claude' ? { media: F.loadMedia(missed.flatMap((m) => m.media || [])) } : {}) };
+      media: await this.media(step, missed, c) };
     const agent = { root, level: c.level, delegation, hold, resume,
       onSession: (id) => { if (root && ['claude', 'codex'].includes(step.provider)) this.opened.push({ provider: step.provider, id, root, ...(sub ? { sub: true } : {}) }); },
       onChange: (files) => this.host.touch(this, files.map((f) => realPath(path.resolve(root, f)))),
@@ -521,9 +524,21 @@ class Conversation {
     return r;
   }
 
+  ollamaModel(step, c) { return step.model || (step.size === 'small' ? c.small : c.large); }
+  // Cette IA lit-elle cette pièce jointe ?
+  async reads(step, piece, c) {
+    const sees = step.provider === 'ollama' && !!piece.mime && await P.ollamaSees(this.ollamaModel(step, c));
+    return F.reads(step.provider, piece, { agent: !!projectRoot(), sees });
+  }
+  // Les images et PDF de ces messages, sans ceux que cette IA ne lirait pas.
+  async media(step, messages, c) {
+    const pieces = messages.flatMap((m) => m.media || []), kept = await Promise.all(pieces.map((p) => this.reads(step, p, c)));
+    return F.loadMedia(pieces.filter((_, n) => kept[n]));
+  }
+
   // Lance le programme de l'IA choisie.
   async launch(step, c, { base, agent, root, home }) {
-    const { messages } = base;
+    base = { ...base, media: await this.media(step, base.messages, c) };
     let r;
     if (step.provider === 'claude') {
       let overage = false;
@@ -531,7 +546,7 @@ class Conversation {
         this.host.quota.fromClaude(i);
         if (i.isUsingOverage && !overage) { overage = true; vscode.window.showWarningMessage('Aiguilleur : Claude puise dans ton usage supplémentaire payant. Le mode Auto l’évite jusqu’à la remise à zéro.'); }
       };
-      const claude = { ...base, cmd: c.claudePath, model: step.model || c.claudeModel, onQuota, media: F.loadMedia(messages.flatMap((m) => m.media || [])) };
+      const claude = { ...base, cmd: c.claudePath, model: step.model || c.claudeModel, onQuota };
       // Les fichiers que l'agent doit ouvrir lui-même : leur copie est lisible sans demande.
       const extraDirs = this.items.flatMap(F.piecesOf).filter((f) => f.kind === 'other' && f.path.startsWith(this.host.pieces + path.sep)).map((f) => path.dirname(f.path));
       r = root ? await A.askClaudeAgent({ ...claude, ...agent, extraDirs }) : await P.askClaude(claude);
@@ -547,7 +562,7 @@ class Conversation {
       r = await A.askCodexAgent(root ? { ...codex, ...agent }
         : { ...codex, root: this.host.cwd, level: 'chat', system: P.SYSTEM, onPermission: async () => false });
     } else {
-      const ollama = { ...base, model: step.model || (step.size === 'small' ? c.small : c.large), key: await this.host.ctx.secrets.get(KEY) };
+      const ollama = { ...base, model: this.ollamaModel(step, c), key: await this.host.ctx.secrets.get(KEY) };
       r = root ? await A.askOllamaAgent({ ...ollama, ...agent, cmd: c.claudePath, configDir: home('ollama'), cacheDir: path.join(this.host.store, 'cache-paquets') }) : await P.askOllama(ollama);
       if (r.usage) this.host.quota.addOllama(r.model, r.usage, c.resetDay);
       // La taille annoncée par le programme de Claude ne vaut pas pour ces modèles.

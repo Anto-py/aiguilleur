@@ -2,7 +2,7 @@
   "name": "aiguilleur",
   "displayName": "Aiguilleur",
   "description": "Agent qui répartit les demandes entre Claude Code, Antigravity, Codex et Ollama Cloud selon la difficulté et les quotas.",
-  "version": "0.22.0",
+  "version": "0.26.0",
   "publisher": "local",
   "author": "Antonin Bareau (https://antoninbareau.eu)",
   "repository": {
@@ -319,7 +319,7 @@
           "default": 60,
           "minimum": 0,
           "scope": "machine",
-          "description": "Crédits mensuels de ton forfait. Utilisés seulement si les prix sont renseignés.",
+          "description": "Crédits mensuels de ton forfait. Sert seulement à estimer le quota quand Ollama ne le donne pas, et si les prix sont renseignés.",
           "order": 26
         },
         "aiguilleur.ollama.resetDay": {
@@ -328,7 +328,7 @@
           "minimum": 1,
           "maximum": 31,
           "scope": "machine",
-          "description": "Jour du mois où tes crédits Ollama sont remis à zéro.",
+          "description": "Jour du mois où tes crédits Ollama sont remis à zéro. Sert seulement à l’estimation.",
           "order": 27
         },
         "aiguilleur.ollama.prices": {
@@ -440,7 +440,7 @@
         },
         "aiguilleur.decision.timeoutSeconds": {
           "type": "number",
-          "default": 5,
+          "default": 20,
           "minimum": 1,
           "maximum": 60,
           "scope": "machine",

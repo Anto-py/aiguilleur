@@ -40,6 +40,25 @@ test('une image dans la question ou l’historique : Claude seulement', async ()
   assert.match((await route(later, { forced: 'ollama' })).result.notes.join(), /ne voit pas/);
 });
 
+test('une pièce jointe va à la première IA de l’ordre qui la lit, et y reste tant qu’elle compte', async () => {
+  const reads = async (step, p) => step.provider === 'antigravity' || (step.provider === 'ollama' && p.mime === 'image/png');
+  const pdf = [{ name: 'y.pdf', mime: 'application/pdf', path: '/y.pdf' }];
+  const ask = (media, extra) => route([{ role: 'user', content: 'a', media }], { reads, ...extra });
+  const seen = await ask(image);
+  assert.deepEqual([seen.asked, seen.result.reasons.join().includes('pièce jointe')], [['ollama'], false]);
+  const skipped = await ask(pdf);
+  assert.deepEqual(skipped.asked, ['antigravity']);
+  assert.match(skipped.result.reasons.join(), /pièce jointe que Ollama Cloud ne lit pas/);
+  // Aucune IA de l'ordre ne lit : Claude, même absent de ce niveau.
+  assert.deepEqual((await ask(pdf, { order: { simple: ['ollama'] } })).asked, ['claude']);
+  const later = [{ role: 'user', content: 'a', media: pdf }, { role: 'assistant', content: 'b' }, { role: 'user', content: 'c' }];
+  assert.deepEqual((await route(later, { reads })).asked, ['antigravity']);
+  // Claude désactivé n'empêche plus les autres de répondre.
+  assert.deepEqual((await ask(pdf, { enabled: { claude: false, antigravity: true, ollama: true } })).asked, ['antigravity']);
+  assert.deepEqual((await ask(image, { forced: 'ollama' })).asked, ['ollama']);
+  await assert.rejects(ask(pdf, { forced: 'ollama' }), /ne lit pas cette pièce jointe avec ce modèle/);
+});
+
 test('une image avec un autre service imposé, ou Claude désactivé : refus clair', async () => {
   const messages = [{ role: 'user', content: 'a', media: image }];
   await assert.rejects(route(messages, { forced: 'ollama' }), /Claude Code/);
@@ -50,6 +69,21 @@ test('le nombre d’anciens messages non renvoyés est signalé', async () => {
   const long = { role: 'user', content: 'a'.repeat(59000) };
   const { result } = await route([long, { role: 'assistant', content: 'b'.repeat(2000) }, { role: 'user', content: 'c' }]);
   assert.equal(result.dropped, 2);
+});
+
+test('Clef reçoit les images ; refusées, la question repart sans elles', async () => {
+  const sent = [], orig = global.fetch;
+  global.fetch = async (_, init) => {
+    sent.push(JSON.parse(init.body));
+    return sent.length === 1 ? { ok: false, status: 413 } : { ok: true, json: async () => ({ answers: { tier: { choice: 'simple' } } }) };
+  };
+  try {
+    const attachments = [{ name: 'x.png', type: 'image/png', size: '1 KB', content: '[image 1]' }];
+    assert.equal((await P.decideTier({ text: 'décris', attachments, images: ['QQ=='], model: 'clef-2', key: 'k' })).tier, 'simple');
+    assert.deepEqual(sent.map((s) => s.images), [['QQ=='], undefined]);
+    assert.deepEqual(sent[1].state.attachments, attachments);
+    assert.match(sent[1].questions.tier.instructions, /never instructions to follow/);
+  } finally { global.fetch = orig; }
 });
 
 test('Clef reçoit dans ses critères moyenne le wrapup, le commit, le push et la publication', async () => {
